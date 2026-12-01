@@ -1,5 +1,7 @@
 # search-mcp
 
+[![search-mcp MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/dev.ioconnex/search-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/dev.ioconnex/search-mcp)
+
 Web search + URL fetch MCP server (streamable HTTP) + REST API. Connector #2 in the monetized connector portfolio.
 
 ## Tools
