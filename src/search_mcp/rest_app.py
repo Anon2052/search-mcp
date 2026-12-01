@@ -327,6 +327,19 @@ def create_app(rate_limit: str | None = None) -> FastAPI:
             "claim": "glama_claim_rZE1zWvHzco25hY6XxC-qESh-btji64O",
         }
 
+    # --- mcprush ownership claim: public, always free -----------------------
+    # HTTP challenge for mcprush.com/ioconnex/search-mcp (claim filed
+    # 2026-11-30). Served verbatim as plain text, one token per line; the
+    # "/.well-known" prefix in EXEMPT_PREFIXES keeps x402 from
+    # 402-challenging it. Keep until mcprush emails the claim decision,
+    # then delete.
+    @app.get("/.well-known/mcprush.com-claim.txt", include_in_schema=False)
+    async def mcprush_claim():
+        return Response(
+            content="mcprush.com-5d7121a9696142c8ad5b483e\n",
+            media_type="text/plain; charset=utf-8",
+        )
+
     # --- OpenAI ChatGPT apps domain verification ----------------------------
     # The portal verifies control of this host by fetching the bare token as
     # plain text. Token is issued per plugin draft (IOConnex Web Search draft,
