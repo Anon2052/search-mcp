@@ -39,6 +39,10 @@ mcp = FastMCP(
 def search_web(query: str, count: int = 5) -> list[dict]:
     """Search the web and return titles, URLs, and snippets.
 
+    Use to discover pages on a topic when you do not already have a
+    specific URL. Returns ranked result summaries only — to read the
+    full text of one result page, pass its URL to fetch_url.
+
     Args:
         query: The search query.
         count: Maximum results to return (1-10, default 5).

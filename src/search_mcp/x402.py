@@ -428,7 +428,11 @@ _SEARCH_EXAMPLE_RESULT = {
 #: ``output_schema`` / ``output_example`` describe the tool's return value.
 _BAZAAR_TOOLS: dict[str, dict] = {
     "search_web": {
-        "description": "Search the web and return titles, URLs, and snippets.",
+        "description": (
+            "Search the web and return titles, URLs, and snippets. "
+            "Returns ranked result summaries only; use fetch_url to read "
+            "the full text of one result page."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -1512,6 +1516,8 @@ def discovery_manifest() -> dict:
     ``networks`` lists one entry per network named by X402_NETWORKS with
     that leg's asset and payTo (null when unset, same honesty rule). The
     top-level fields keep describing the primary (Base) leg, unchanged.
+    ``resources`` lists one entry per paid tool (from PER_TOOL_DEFAULTS_USDC),
+    describing the paid MCP surface for directory scanners.
     """
     enabled = x402_effective_enabled()
     pay_to = x402_pay_to() or None
@@ -1550,6 +1556,16 @@ def discovery_manifest() -> dict:
         "pay_to": pay_to,
         "networks": networks,
         "prices_usdc": {tool: str(price) for tool, price in PER_TOOL_DEFAULTS_USDC.items()},
+        "resources": [
+            {
+                "type": "http",
+                "path": "/mcp",
+                "method": "POST",
+                "tool": tool,
+                "price_usdc": str(price),
+            }
+            for tool, price in PER_TOOL_DEFAULTS_USDC.items()
+        ],
         "default_price_usdc": str(DEFAULT_PRICE_USDC),
         "facilitator_default": DEFAULT_FACILITATOR_URL,
         "facilitator_note": (
