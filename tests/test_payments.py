@@ -163,7 +163,12 @@ def test_402_challenge_shape(stubbed_backends, monkeypatch):
     r = xc.post("/search", json={"query": "q"})
     assert r.status_code == 402
     body = r.json()
-    assert body["accepts"]["scheme"] == "exact"
+    # True x402 v2 PaymentRequired: accepts[] array of v2 entries.
+    assert body["x402Version"] == 2
+    assert body["accepts"][0]["scheme"] == "exact"
+    assert body["accepts"][0]["network"] == "eip155:8453"
+    assert body["accepts"][0]["amount"] == "10000"
+    assert body["resource"]["url"].endswith("/search")
     assert "STUB" not in json.dumps(body)
     reqs = body["paymentRequirements"]
     assert reqs["asset"] == x402_mod.USDC_BASE_ADDRESS
@@ -187,15 +192,17 @@ def test_402_canonical_shape(stubbed_backends, monkeypatch):
     assert body["error"] == "payment_required"
     assert "x402 USDC micropayment" in body["message"]
     assert "reason" not in body
-    assert body["accepts"] == {
-        "asset": "USDC",
-        "asset_contract": x402_mod.USDC_BASE_ADDRESS,
-        "network": "base",
-        "amount_usdc": "0.01",
-        "amount_atomic": "10000",
-        "pay_to": "0x000000000000000000000000000000000000dEaD",
-        "scheme": "exact",
-    }
+    assert body["accepts"] == [
+        {
+            "scheme": "exact",
+            "network": "eip155:8453",
+            "amount": "10000",
+            "asset": x402_mod.USDC_BASE_ADDRESS,
+            "payTo": "0x000000000000000000000000000000000000dEaD",
+            "maxTimeoutSeconds": 300,
+            "extra": {"name": "USD Coin", "version": "2"},
+        }
+    ]
     assert body["paymentRequirements"]["maxAmountRequired"] == "10000"
 
     # Rejection: reason present, challenge still attached.
@@ -204,7 +211,7 @@ def test_402_canonical_shape(stubbed_backends, monkeypatch):
     body = r.json()
     assert body["error"] == "payment_required"
     assert body["reason"] == "authorization recipient mismatch"
-    assert body["accepts"]["amount_atomic"] == "10000"
+    assert body["accepts"][0]["amount"] == "10000"
     assert "paymentRequirements" in body
 
 

@@ -156,10 +156,10 @@ def test_challenge_carries_extensions_for_rest_route(monkeypatch):
     resp = xc.post("/search", json={"query": "q"})
     assert resp.status_code == 402
     body = resp.json()
-    # Legacy challenge fields unchanged.
+    # v2 challenge fields (accepts[] array, CAIP-2 network).
     assert body["error"] == "payment_required"
-    assert body["accepts"]["pay_to"] == BASE_PAY_TO
-    assert body["accepts"]["amount_usdc"] == "0.01"
+    assert body["accepts"][0]["payTo"] == BASE_PAY_TO
+    assert body["accepts"][0]["amount"] == "10000"
     assert body["paymentRequirements"]["outputSchema"]["input"]["method"] == "POST"
     # New additive block.
     bazaar = body["extensions"]["bazaar"]

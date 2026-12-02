@@ -202,9 +202,10 @@ def test_x402_enabled_blocks_without_payment(stubbed_backends, monkeypatch):
     assert r.status_code == 402
     body = r.json()
     assert body["error"] == "payment_required"
-    assert body["accepts"]["asset"] == "USDC"
-    assert body["accepts"]["network"] == "base"
-    assert body["accepts"]["scheme"] == "exact"
+    # v2 accepts entry: asset is the USDC contract, network is CAIP-2.
+    assert body["accepts"][0]["asset"] == "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+    assert body["accepts"][0]["network"] == "eip155:8453"
+    assert body["accepts"][0]["scheme"] == "exact"
     reqs = body["paymentRequirements"]
     assert reqs["asset"] == "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
     assert reqs["network"] == "base"
