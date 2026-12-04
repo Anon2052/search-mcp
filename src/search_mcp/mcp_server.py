@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+from . import SERVER_VERSION
 from . import fetch as _fetch
 from . import search as _search
 from .skills import (
@@ -18,6 +19,7 @@ from .skills import (
 
 mcp = FastMCP(
     "search-mcp",
+    version=SERVER_VERSION,
     instructions=(
         "Web search and fetch tools. "
         "search_web: query string + result count -> list of {title, url, snippet}. "

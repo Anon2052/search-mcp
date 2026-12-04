@@ -8,6 +8,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
+from search_mcp import SERVER_VERSION
 from search_mcp import fetch as fetch_mod
 from search_mcp import search as search_mod
 from search_mcp.mcp_server import mcp
@@ -47,6 +48,18 @@ def test_both_tools_registered():
             return {t.name for t in tools}
 
     assert _run(go()) == {"search_web", "fetch_url"}
+
+
+def test_server_info_version_matches_registry():
+    # Registry drift regression (2026-12-04): serverInfo must report the
+    # Official MCP Registry published version, pinned via SERVER_VERSION.
+    async def go():
+        async with Client(mcp) as client:
+            return client.server_info
+
+    info = _run(go())
+    assert info.name == "search-mcp"
+    assert info.version == SERVER_VERSION == "4.0.6"
 
 
 def test_tool_descriptions_present():
