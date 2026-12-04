@@ -221,3 +221,76 @@ def test_free_tier_behavior_unchanged(stubbed_backends, monkeypatch):
     resp = xc.post("/search", json={"query": "hello"})
     assert resp.status_code == 200
     assert resp.json()["results"][0]["title"] == "T"
+
+
+# --------------------------------------- per-tool paid MCP aliases (2026-12-04)
+#
+# Regression: /paid/mcp/<tool> aliases were missing from the price and
+# bazaar maps, so their 402s charged the $0.015 generic fallback with no
+# extensions.bazaar — CDP discovery never credited settled tools/call
+# payments against these catalog resources (attribution gap).
+
+_ALIAS_CASES = [
+    ("search_web", "10000", {"query": "q"}),
+    ("fetch_url", "10000", {"url": "https://example.com/a"}),
+]
+
+
+def _decode_payment_required(resp):
+    import base64
+    import json
+
+    raw = resp.headers["payment-required"]
+    return json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+
+
+@pytest.mark.parametrize("tool,amount,body", _ALIAS_CASES)
+def test_paid_mcp_alias_challenge_price_and_bazaar(monkeypatch, tool, amount, body):
+    _enable(monkeypatch)
+    xc = TestClient(create_app())
+    resp = xc.post(f"/paid/mcp/{tool}", json=body)
+    assert resp.status_code == 402
+    challenge = _decode_payment_required(resp)
+    assert challenge["resource"]["url"].endswith(f"/paid/mcp/{tool}")
+    assert challenge["accepts"][0]["amount"] == amount
+    bazaar = challenge["extensions"]["bazaar"]
+    _validate_bazaar(bazaar)
+    assert bazaar["info"]["input"]["type"] == "mcp"
+    assert bazaar["info"]["input"]["toolName"] == tool
+    # Body carries the same extension + v1 outputSchema envelope.
+    assert resp.json()["extensions"]["bazaar"]["info"]["input"]["toolName"] == tool
+    envelope = resp.json()["paymentRequirements"]["outputSchema"]["input"]["bodyFields"]
+    assert envelope["method"] == "tools/call"
+    assert envelope["params"]["name"] == tool
+
+
+@pytest.mark.parametrize("tool,amount,body", _ALIAS_CASES)
+def test_paid_mcp_alias_get_probe_gets_challenge(monkeypatch, tool, amount, body):
+    # Directory indexers probe unpaid; a GET must answer the 402 challenge
+    # (with bazaar metadata), not fall through to the router.
+    _enable(monkeypatch)
+    xc = TestClient(create_app())
+    resp = xc.get(f"/paid/mcp/{tool}")
+    assert resp.status_code == 402
+    challenge = _decode_payment_required(resp)
+    assert challenge["accepts"][0]["amount"] == amount
+    assert challenge["extensions"]["bazaar"]["info"]["input"]["toolName"] == tool
+
+
+def test_paid_mcp_alias_requirements_carry_output_schema():
+    req = x402_mod.build_payment_requirements(
+        Decimal("0.01"),
+        "https://search.ioconnex.dev/paid/mcp/fetch_url",
+        "fetch_url on search-mcp",
+    )
+    body = req["outputSchema"]["input"]["bodyFields"]
+    assert body["method"] == "tools/call"
+    assert body["params"]["name"] == "fetch_url"
+
+
+def test_paid_mcp_unknown_tool_stays_uncatalogued(monkeypatch):
+    _enable(monkeypatch)
+    xc = TestClient(create_app())
+    resp = xc.post("/paid/mcp/not_a_tool", json={})
+    assert resp.status_code == 402
+    assert "extensions" not in _decode_payment_required(resp)

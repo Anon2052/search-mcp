@@ -166,6 +166,13 @@ REST_PRICE_MAP = {
     "/fetch": "fetch_url",
     # Always-paid alias: same tool as /search, never free-tiered.
     "/paid/search": "search_web",
+    # Per-tool paid MCP aliases (Bazaar catalog resources): the path fixes
+    # the tool, so pricing and discovery metadata key off it — without
+    # these entries the aliases fell through to the $0.015 generic
+    # fallback with no bazaar metadata, and CDP discovery never credited
+    # settled tools/call payments against them (diagnosed 2026-12-04).
+    "/paid/mcp/search_web": "search_web",
+    "/paid/mcp/fetch_url": "fetch_url",
 }
 
 # Proposed per-tool price defaults (USDC). Business decision — Scott's call.
@@ -596,7 +603,15 @@ def _bazaar_target(resource: str, tool_name: str | None) -> tuple[str, dict, str
     route = _BAZAAR_ROUTES.get(path)
     if route is not None:
         return "rest", route, route["tool"]
-    if (path == "/mcp" or path.startswith("/mcp/")) and tool_name in _BAZAAR_TOOLS:
+    if path.startswith("/mcp/"):
+        # Per-tool paid alias (/paid/mcp/<tool>, /paid/ stripped above):
+        # the path segment is authoritative — an empty-body directory
+        # probe still resolves the tool, so the challenge carries the
+        # same type=mcp bazaar metadata as the tools/call challenge.
+        segment = path[len("/mcp/") :].split("/", 1)[0]
+        if segment in _BAZAAR_TOOLS:
+            return "mcp", _BAZAAR_TOOLS[segment], segment
+    if path == "/mcp" and tool_name in _BAZAAR_TOOLS:
         return "mcp", _BAZAAR_TOOLS[tool_name], str(tool_name)
     return None
 
