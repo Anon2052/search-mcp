@@ -23,6 +23,8 @@ from search_mcp import search as search_mod
 from search_mcp import x402 as x402_mod
 from search_mcp.rest_app import create_app
 
+from .test_payments import _fake_facilitator, _x402_header
+
 BASE_PAY_TO = "0x000000000000000000000000000000000000dEaD"
 SOL_PAY_TO = "So1anaPayToTest1111111111111111111111111111"
 FEE_PAYER = "FeePayerTestSo1ana111111111111111111111111"
@@ -294,3 +296,132 @@ def test_paid_mcp_unknown_tool_stays_uncatalogued(monkeypatch):
     resp = xc.post("/paid/mcp/not_a_tool", json={})
     assert resp.status_code == 402
     assert "extensions" not in _decode_payment_required(resp)
+
+
+# --------------------------------------- per-tool alias mounts (2026-12-04)
+#
+# The price/bazaar fix above made the alias 402s correct, but no route
+# served /paid/mcp/<tool>: a paid request settled, then 404'd. The
+# mounts (mcp_server.TOOL_SERVERS) close that gap — a paid tools/call
+# now executes the tool on its single-tool endpoint.
+
+_ALIAS_CALL_CASES = [
+    ("search_web", "10000", {"query": "q", "count": 1}, "example.com/1"),
+    ("fetch_url", "10000", {"url": "https://example.com/a"}, "clean page text"),
+]
+
+
+def _mcp_sse_result(resp):
+    """Parse the JSON payload of the first SSE data event (streamable HTTP)."""
+    import json
+
+    assert resp.status_code == 200, resp.text
+    assert "text/event-stream" in resp.headers["content-type"]
+    for line in resp.text.splitlines():
+        if line.startswith("data: "):
+            return json.loads(line[len("data: ") :])
+    raise AssertionError(f"no data event in MCP response: {resp.text!r}")
+
+
+def _tools_call(tool, arguments):
+    return {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments},
+    }
+
+
+@pytest.mark.parametrize("tool,amount,arguments,expected_text", _ALIAS_CALL_CASES)
+def test_paid_mcp_alias_serves_tool_call(
+    stubbed_backends, monkeypatch, tool, amount, arguments, expected_text
+):
+    # Settle-then-404 regression: a verified payment must EXECUTE the
+    # tool on the single-tool mount and return its output, not 404.
+    _enable(monkeypatch)
+    _fake_facilitator(monkeypatch, valid=True)
+    with TestClient(create_app()) as xc:
+        resp = xc.post(
+            f"/paid/mcp/{tool}",
+            json=_tools_call(tool, arguments),
+            headers=_x402_header(value_atomic=int(amount)),
+        )
+    result = _mcp_sse_result(resp)["result"]
+    assert result["isError"] is False
+    text = "".join(c["text"] for c in result["content"] if c.get("type") == "text")
+    assert expected_text in text
+
+
+def test_paid_mcp_alias_trailing_slash_serves(stubbed_backends, monkeypatch):
+    # The Mount serves the slash form too; it must price by the path
+    # tool (not the generic fallback) so a canonical payment serves.
+    _enable(monkeypatch)
+    _fake_facilitator(monkeypatch, valid=True)
+    with TestClient(create_app()) as xc:
+        resp = xc.post(
+            "/paid/mcp/search_web/",
+            json=_tools_call("search_web", {"query": "q", "count": 1}),
+            headers=_x402_header(value_atomic=10000),
+        )
+    assert _mcp_sse_result(resp)["result"]["isError"] is False
+
+
+def test_paid_mcp_alias_discovery_stays_free(monkeypatch):
+    # The mount is a real MCP endpoint: initialize / tools/list must
+    # work pre-payment (as on /mcp) so a client can handshake, while
+    # tools/call still challenges (covered above).
+    _enable(monkeypatch)
+    with TestClient(create_app()) as xc:
+        init = xc.post(
+            "/paid/mcp/search_web",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            },
+        )
+        assert _mcp_sse_result(init)["result"]["serverInfo"]["name"] == "search-mcp-search_web"
+        listing = xc.post(
+            "/paid/mcp/search_web",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        tools = _mcp_sse_result(listing)["result"]["tools"]
+        assert [t["name"] for t in tools] == ["search_web"]
+
+
+def test_paid_mcp_alias_wrong_tool_isolated(stubbed_backends, monkeypatch):
+    # Single-tool isolation: the search_web mount does not serve
+    # fetch_url, even paid at the mount's own price.
+    _enable(monkeypatch)
+    _fake_facilitator(monkeypatch, valid=True)
+    with TestClient(create_app()) as xc:
+        resp = xc.post(
+            "/paid/mcp/search_web",
+            json=_tools_call("fetch_url", {"url": "https://example.com/a"}),
+            headers=_x402_header(value_atomic=10000),
+        )
+    result = _mcp_sse_result(resp)["result"]
+    assert result["isError"] is True
+    assert "Unknown tool" in result["content"][0]["text"]
+
+
+def test_per_tool_sets_stay_in_sync():
+    # The per-tool URL set, the mounted servers, the price map, and the
+    # bazaar table must name exactly the same tools — drift between
+    # them is what produced the attribution gap and settle-then-404.
+    from search_mcp.mcp_server import TOOL_SERVERS
+
+    assert set(x402_mod.PER_TOOL_MCP_TOOLS) == set(TOOL_SERVERS)
+    assert set(x402_mod.PER_TOOL_MCP_TOOLS) == set(x402_mod.PER_TOOL_DEFAULTS_USDC)
+    assert set(x402_mod.PER_TOOL_MCP_TOOLS) == set(x402_mod._BAZAAR_TOOLS)
+    for tool in x402_mod.PER_TOOL_MCP_TOOLS:
+        assert x402_mod.REST_PRICE_MAP[f"/paid/mcp/{tool}"] == tool
+        assert x402_mod._per_tool_name(f"/paid/mcp/{tool}") == tool
+        assert x402_mod._per_tool_name(f"/paid/mcp/{tool}/") == tool
+    assert x402_mod._per_tool_name("/paid/mcp/not_a_tool") is None
+    assert x402_mod._per_tool_name("/mcp") is None
