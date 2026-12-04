@@ -182,6 +182,32 @@ PER_TOOL_DEFAULTS_USDC = {
     "fetch_url": Decimal("0.01"),
 }
 
+#: MCP tools with their own per-tool paid URL (2026-12-04 alias-mount
+#: round). rest_app mounts a single-tool MCP app at each /paid/mcp/<tool>
+#: (see mcp_server.TOOL_SERVERS), so the path is authoritative for pricing
+#: and discovery metadata — an empty-body probe still resolves the tool
+#: and its price, and the 402 challenge precedes any body validation.
+#: Before the mounts existed these URLs challenged correctly but a paid
+#: request 404'd (settle-then-404). Mirrors doc-convert-mcp (2026-11-21).
+PER_TOOL_MCP_TOOLS = frozenset({"search_web", "fetch_url"})
+
+_PER_TOOL_PATH_RE = re.compile(r"^/paid/mcp/([a-z0-9_]+)/?$")
+
+
+def _per_tool_name(path: str) -> str | None:
+    """Tool name for a per-tool MCP URL (``/paid/mcp/<tool>``), else None.
+
+    The optional trailing slash matters: the Mount serves both forms, so
+    both must price by the path tool — otherwise the slash form falls
+    through to the generic fallback price and a correctly-paid request
+    bounces as underpriced.
+    """
+    match = _PER_TOOL_PATH_RE.match(path)
+    if match and match.group(1) in PER_TOOL_MCP_TOOLS:
+        return match.group(1)
+    return None
+
+
 # Fallback for anything paid that doesn't map to a known tool.
 DEFAULT_PRICE_USDC = Decimal("0.01")
 
@@ -2076,6 +2102,25 @@ def client_ip(request: Request) -> str:
 async def _resolve_price(request: Request) -> Decimal | None:
     """Resolve the price for this request. None = exempt (serve without pay)."""
     path = request.url.path
+    path_tool = _per_tool_name(path)
+    if path_tool is not None:
+        # Per-tool URL: the path fixes the tool and its price, whatever
+        # the body carries (empty-body probes included). Discovery
+        # methods on POST bodies still resolve free so initialize /
+        # tools/list work pre-payment, as on /mcp — the single-tool
+        # mount behind this URL is a real MCP endpoint now, and a
+        # client must be able to handshake before it can pay.
+        if request.method == "POST":
+            try:
+                data = json.loads(await request.body())
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                data = None
+            rpc_method = data.get("method") if isinstance(data, dict) else None
+            if rpc_method in EXEMPT_JSONRPC_METHODS or (
+                isinstance(rpc_method, str) and rpc_method.startswith("notifications/")
+            ):
+                return None  # discovery stays free
+        return price_for_tool_usdc(path_tool)
     tool = REST_PRICE_MAP.get(path)
     if tool is not None:
         return price_for_tool_usdc(tool)
@@ -2190,10 +2235,11 @@ class X402PaymentMiddleware(BaseHTTPMiddleware):
         # Bazaar metadata for /mcp challenges is per-tool; resolve the
         # tools/call name (None for REST paths and non-call methods).
         tool_name = await _mcp_tool_name(request) if path.startswith("/mcp") else None
+        description_tool = _per_tool_name(path) or REST_PRICE_MAP.get(path, "mcp_tool_call")
         requirements_list = build_requirements_list(
             price,
             resource=str(request.url),
-            description=f"{REST_PRICE_MAP.get(path, 'mcp_tool_call')} on search-mcp",
+            description=f"{description_tool} on search-mcp",
             tool_name=tool_name,
         )
         if not requirements_list:

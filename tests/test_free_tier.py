@@ -249,3 +249,36 @@ def test_paid_alias_serves_valid_payment(free_client, monkeypatch):
     )
     assert r.status_code == 200, r.text
     assert billing_mod.get_free_tier_usage(IP_A)["credits_used"] == 0.0
+
+
+# --------------------------------------- per-tool MCP aliases (2026-12-04)
+
+
+def _alias_call(client, tool="search_web", ip=IP_A, **headers):
+    body = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": {"query": "capital of Mongolia"}},
+    }
+    return client.post(f"/paid/mcp/{tool}", json=body, headers={"X-Forwarded-For": ip, **headers})
+
+
+def test_paid_mcp_alias_unpaid_402s_and_never_touches_bucket(free_client):
+    """The per-tool MCP alias is always-paid like every /paid/* route:
+    an unpaid tools/call 402s instead of drawing free credits, and the
+    aggregate /mcp surface still serves free afterwards."""
+    r = _alias_call(free_client)
+    assert r.status_code == 402
+    assert r.json()["error"] == "payment_required"
+    assert billing_mod.get_free_tier_usage(IP_A)["credits_used"] == 0.0
+    assert _mcp_call(free_client).status_code == 200
+
+
+def test_paid_mcp_alias_serves_valid_payment(free_client, monkeypatch):
+    """A verified X-Payment executes the tool on the single-tool mount
+    (settle-then-404 regression) without touching the free bucket."""
+    _fake_facilitator(monkeypatch, valid=True)
+    r = _alias_call(free_client, **_x402_header(value_atomic=10000))
+    assert r.status_code == 200, r.text
+    assert billing_mod.get_free_tier_usage(IP_A)["credits_used"] == 0.0
