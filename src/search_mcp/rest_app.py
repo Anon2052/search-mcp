@@ -433,6 +433,11 @@ def create_app(rate_limit: str | None = None) -> FastAPI:
             "results": await asyncio.to_thread(_search.search_web, body.query, count=body.count)
         }
 
+    # Always-paid alias (2026-12-04): same handler as /fetch, but the
+    # middleware never free-tiers /paid/* — unpaid callers get the 402.
+    # The 2026-10-24 paid-route batch added /paid/search but missed
+    # fetch, leaving this cataloged alias unserved (settle-then-404).
+    @app.post("/paid/fetch")
     @app.post("/fetch")
     @limiter.limit(limit)
     async def fetch(request: Request, body: FetchRequest):  # noqa: ANN001, ANN202

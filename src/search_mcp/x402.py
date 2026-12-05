@@ -166,6 +166,12 @@ REST_PRICE_MAP = {
     "/fetch": "fetch_url",
     # Always-paid alias: same tool as /search, never free-tiered.
     "/paid/search": "search_web",
+    # Always-paid alias for /fetch (REST-alias round, 2026-12-04): the
+    # 2026-10-24 paid-route batch added /paid/search but missed fetch,
+    # so /paid/fetch fell through to the $0.015 generic fallback — and
+    # with no route registered it settled, then 404'd. Both halves are
+    # fixed together (this entry + the route in rest_app).
+    "/paid/fetch": "fetch_url",
     # Per-tool paid MCP aliases (Bazaar catalog resources): the path fixes
     # the tool, so pricing and discovery metadata key off it — without
     # these entries the aliases fell through to the $0.015 generic
@@ -2139,7 +2145,22 @@ async def _resolve_price(request: Request) -> Decimal | None:
         if method in EXEMPT_JSONRPC_METHODS or str(method).startswith("notifications/"):
             return None
         return default_price_usdc()
-    return default_price_usdc()
+    if path == "/paid" or path.startswith(PAID_ROUTE_PREFIX):
+        # Unknown /paid/* path (aggregate /paid/mcp, unknown tool,
+        # trailing-slash forms, ...): no route serves it, so it must
+        # never be challenged — a payer would settle into a 404
+        # (settle-then-404 class, REST-alias round 2026-12-04). The
+        # middleware challenges only known paid paths (REST_PRICE_MAP
+        # + per-tool aliases, resolved above); anything else under
+        # /paid/ passes through and the router answers 404.
+        return None
+    # Any other unknown path is likewise unservable (every served
+    # POST route is in REST_PRICE_MAP, proven by
+    # test_every_rest_route_prices_from_the_map): never challenged,
+    # so no payer can settle into a 404. The generic fallback price
+    # now applies only inside /mcp handling above, where the MCP
+    # layer itself serves the response.
+    return None
 
 
 async def _mcp_tool_name(request: Request) -> str | None:
