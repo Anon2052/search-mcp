@@ -124,7 +124,84 @@ SOLANA_CAIP2 = SOLANA_CAIP2_DEVNET if SOLANA_NETWORK == SOLANA_DEVNET else SOLAN
 USDC_SOLANA_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 # Circle's USDC SPL mint on Solana devnet (6 decimals).
 USDC_SOLANA_DEVNET_MINT = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
-KNOWN_NETWORKS = (NETWORK, SOLANA_NETWORK)
+# Arbitrum + Polygon legs (Card 57, spec 2026-12-05). Both settle the
+# same EIP-3009 exact scheme as Base through the shared CDP facilitator;
+# CDP offers no v1 kinds for these chains, so they are v2-only legs
+# (v1 payloads asserting them are rejected locally, never forwarded).
+# Assets are Circle native USDC (bridged USDC.e excluded by the asset
+# pin); EIP-712 domains verified on-chain Dec 5, 2026: name "USD Coin",
+# version "2" on both chains — identical extra to Base.
+ARBITRUM_NETWORK = "arbitrum"
+POLYGON_NETWORK = "polygon"
+ARBITRUM_CAIP2 = "eip155:42161"
+POLYGON_CAIP2 = "eip155:137"
+ARBITRUM_CHAIN_ID = 42161
+POLYGON_CHAIN_ID = 137
+USDC_ARBITRUM_ADDRESS = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+USDC_POLYGON_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"
+# Testnet legs (test-env only; never named in a production
+# X402_NETWORKS). CDP lists no testnet kinds for these chains, so the
+# pre-mainnet proof runs against the UVD free testnet facilitator.
+ARBITRUM_SEPOLIA_NETWORK = "arbitrum-sepolia"
+POLYGON_AMOY_NETWORK = "polygon-amoy"
+ARBITRUM_SEPOLIA_CAIP2 = "eip155:421614"
+POLYGON_AMOY_CAIP2 = "eip155:80002"
+ARBITRUM_SEPOLIA_CHAIN_ID = 421614
+POLYGON_AMOY_CHAIN_ID = 80002
+USDC_ARBITRUM_SEPOLIA_ADDRESS = "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d"
+USDC_POLYGON_AMOY_ADDRESS = "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582"
+TESTNET_NETWORKS = (ARBITRUM_SEPOLIA_NETWORK, POLYGON_AMOY_NETWORK)
+
+# Static per-EVM-leg table: chain id, CAIP-2 id, native USDC asset,
+# v1 capability (whether the facilitator settles v1 envelopes on the
+# leg), and the human name used in challenge copy. Base keeps its
+# dedicated constants above; this table is the single source the
+# generic EVM paths (sanity gate, replay scoping, CAIP-2 labeling,
+# challenge split) read for every EVM leg.
+EVM_LEGS: dict[str, dict] = {
+    NETWORK: {
+        "chain_id": BASE_CHAIN_ID,
+        "caip2": NETWORK_CAIP2,
+        "asset": USDC_BASE_ADDRESS,
+        "v1_capable": True,
+        "display": "Base",
+    },
+    ARBITRUM_NETWORK: {
+        "chain_id": ARBITRUM_CHAIN_ID,
+        "caip2": ARBITRUM_CAIP2,
+        "asset": USDC_ARBITRUM_ADDRESS,
+        "v1_capable": False,
+        "display": "Arbitrum",
+    },
+    POLYGON_NETWORK: {
+        "chain_id": POLYGON_CHAIN_ID,
+        "caip2": POLYGON_CAIP2,
+        "asset": USDC_POLYGON_ADDRESS,
+        "v1_capable": False,
+        "display": "Polygon",
+    },
+    ARBITRUM_SEPOLIA_NETWORK: {
+        "chain_id": ARBITRUM_SEPOLIA_CHAIN_ID,
+        "caip2": ARBITRUM_SEPOLIA_CAIP2,
+        "asset": USDC_ARBITRUM_SEPOLIA_ADDRESS,
+        "v1_capable": False,
+        "display": "Arbitrum Sepolia",
+    },
+    POLYGON_AMOY_NETWORK: {
+        "chain_id": POLYGON_AMOY_CHAIN_ID,
+        "caip2": POLYGON_AMOY_CAIP2,
+        "asset": USDC_POLYGON_AMOY_ADDRESS,
+        "v1_capable": False,
+        "display": "Polygon Amoy",
+        # Amoy testnet USDC's EIP-712 domain name is "USDC", not
+        # "USD Coin" (verified on-chain Dec 5, 2026: name() = "USDC",
+        # DOMAIN_SEPARATOR reconstructs with version "2").
+        "domain_name": "USDC",
+    },
+}
+EVM_NETWORKS = tuple(EVM_LEGS)
+
+KNOWN_NETWORKS = (NETWORK, SOLANA_NETWORK, ARBITRUM_NETWORK, POLYGON_NETWORK, *TESTNET_NETWORKS)
 
 # Default facilitator: Base Sepolia testnet only. Documented loudly wherever
 # referenced — it cannot verify mainnet authorizations.
@@ -245,6 +322,17 @@ def x402_pay_to_solana() -> str:
     return os.environ.get("X402_PAY_TO_SOLANA", "").strip()
 
 
+def x402_pay_to_evm(network: str) -> str:
+    """Pay-to for an EVM leg: per-chain override, else shared X402_PAY_TO.
+
+    EVM addresses are chain-agnostic, so one payTo receives native USDC
+    on every EVM leg; X402_PAY_TO_<CHAIN> exists only for future
+    treasury separation and is unset at launch (Card 57 spec §5).
+    """
+    override = os.environ.get(f"X402_PAY_TO_{network.upper().replace('-', '_')}", "").strip()
+    return override or x402_pay_to()
+
+
 def facilitator_url() -> str:
     return os.environ.get("X402_FACILITATOR_URL", DEFAULT_FACILITATOR_URL).strip()
 
@@ -342,8 +430,8 @@ def _https_url_problem(label: str, url: str) -> str | None:
 def leg_config_problems(network: str) -> list[str]:
     """Config problems for ONE network leg. Empty list = leg is servable."""
     problems: list[str] = []
-    if network == NETWORK:
-        pay_to = x402_pay_to()
+    if network in EVM_LEGS:
+        pay_to = x402_pay_to_evm(network)
         if not pay_to:
             problems.append("X402_PAY_TO is empty")
         elif not _PAY_TO_RE.match(pay_to):
@@ -414,13 +502,16 @@ def network_configs() -> dict[str, dict]:
     """Per-network config table for every currently servable leg (§4b.1)."""
     configs: dict[str, dict] = {}
     for name in valid_networks():
-        if name == NETWORK:
+        if name in EVM_LEGS:
+            leg = EVM_LEGS[name]
             configs[name] = {
-                "network_id": NETWORK,
-                "asset": USDC_BASE_ADDRESS,
-                "pay_to": x402_pay_to(),
+                "network_id": name,
+                "asset": leg["asset"],
+                "pay_to": x402_pay_to_evm(name),
                 "decimals": USDC_DECIMALS,
-                "extra": {"name": "USD Coin", "version": "2"},
+                "extra": {"name": leg.get("domain_name", "USD Coin"), "version": "2"},
+                "chain_id": leg["chain_id"],
+                "v1_capable": leg["v1_capable"],
             }
         elif name == SOLANA_NETWORK:
             fee_payer = solana_fee_payer()
@@ -439,6 +530,8 @@ def network_configs() -> dict[str, dict]:
                 "pay_to": x402_pay_to_solana(),
                 "decimals": USDC_DECIMALS,
                 "extra": {"feePayer": fee_payer},
+                "chain_id": None,
+                "v1_capable": True,
             }
     return configs
 
@@ -498,7 +591,28 @@ def _base_config() -> dict:
         "pay_to": x402_pay_to(),
         "decimals": USDC_DECIMALS,
         "extra": {"name": "USD Coin", "version": "2"},
+        "chain_id": BASE_CHAIN_ID,
+        "v1_capable": True,
     }
+
+
+def _chain_id_for(network: str) -> int | None:
+    """EVM chain id for an internal network name (None for Solana)."""
+    leg = EVM_LEGS.get(network)
+    return leg["chain_id"] if leg else None
+
+
+def _v1_capable(network: str) -> bool:
+    """Whether the facilitator settles v1 envelopes on this leg.
+
+    Base and Solana settle v1+v2 via CDP; Arbitrum/Polygon (and their
+    testnets) are v2-only — CDP lists no v1 kinds for those chains.
+    Unknown networks fail closed as not v1-capable.
+    """
+    if network == SOLANA_NETWORK:
+        return True
+    leg = EVM_LEGS.get(network)
+    return bool(leg and leg["v1_capable"])
 
 
 # ---------------------------------------------------------------------------
@@ -908,10 +1022,11 @@ def _payload_network_raw(payload: dict) -> str | None:
 
 def _internal_network(raw_network: str | None) -> str | None:
     """Map a payload network id (plain or CAIP-2) to the internal name."""
-    if raw_network == NETWORK or raw_network == NETWORK_CAIP2:
-        return NETWORK
     if raw_network == SOLANA_NETWORK or raw_network == SOLANA_CAIP2:
         return SOLANA_NETWORK
+    for name, leg in EVM_LEGS.items():
+        if raw_network == name or raw_network == leg["caip2"]:
+            return name
     return None
 
 
@@ -958,13 +1073,18 @@ def sanity_check_payload(payload: dict, requirements: dict, now: float | None = 
     version = _payload_version(payload)
     if version not in SUPPORTED_X402_VERSIONS:
         return "unsupported x402Version"
+    if not _v1_capable(requirements["network"]) and version != X402_V2_VERSION:
+        # v2-only leg (Arbitrum/Polygon): CDP settles no v1 kinds there,
+        # so reject locally — never forward a v1 payload to the
+        # facilitator for a leg it cannot settle (Card 57 condition 3).
+        return "network requires x402 v2"
     if version == X402_V2_VERSION:
         problem = _v2_accepted_terms_problem(payload, requirements)
         if problem:
             return problem
     if _payload_scheme(payload) != SCHEME:
         return "unsupported scheme"
-    if _internal_network(_payload_network_raw(payload)) != NETWORK:
+    if _internal_network(_payload_network_raw(payload)) != requirements["network"]:
         return "unsupported network"
     inner = payload.get("payload")
     if not isinstance(inner, dict):
@@ -1072,7 +1192,13 @@ def replay_keys_for(payload: dict, requirements: dict) -> list[str]:
     signer = auth.get("from")
     nonce = auth.get("nonce")
     if isinstance(signer, str) and signer and isinstance(nonce, str) and nonce:
-        keys.append(f"evm3009:{signer.lower()}:{nonce.lower()}")
+        # Chain-scoped: EIP-3009 nonces are per-contract, so the same
+        # (signer, nonce) pair is legitimately reusable across EVM legs
+        # and must not false-collide. Same-chain cross-envelope
+        # collision (v1/v2/MPP on Base) is preserved.
+        keys.append(
+            f"evm3009:{_chain_id_for(requirements['network'])}:{signer.lower()}:{nonce.lower()}"
+        )
     return keys
 
 
@@ -1247,6 +1373,9 @@ def _network_caip2(network: str) -> str:
     """CAIP-2 form of an internal network name, for v2 accepts entries."""
     if network == SOLANA_NETWORK:
         return SOLANA_CAIP2
+    leg = EVM_LEGS.get(network)
+    if leg is not None:
+        return leg["caip2"]
     return NETWORK_CAIP2
 
 
@@ -1875,6 +2004,45 @@ CHALLENGE_MESSAGE_MULTI = (
     "the accepted networks."
 )
 
+
+def _network_display(network: str) -> str:
+    """Human network name for challenge copy."""
+    if network == SOLANA_NETWORK:
+        return "Solana"
+    leg = EVM_LEGS.get(network)
+    return leg["display"] if leg else network
+
+
+def _challenge_message(entries: list[dict]) -> str:
+    """Default challenge copy for these requirements entries.
+
+    Single-leg Base/Solana challenges keep their historical copy
+    byte-identical; multi-leg copy names the accepted networks
+    dynamically (Card 57 delta 8). With Base+Solana configured the
+    dynamic text reproduces CHALLENGE_MESSAGE_MULTI exactly.
+    """
+    if len(entries) == 1:
+        network = entries[0].get("network")
+        if network == SOLANA_NETWORK:
+            return CHALLENGE_MESSAGE_SOLANA
+        if network == NETWORK:
+            return CHALLENGE_MESSAGE
+        return (
+            f"This endpoint requires an x402 USDC micropayment on "
+            f"{_network_display(str(network))}. Send a PAYMENT-SIGNATURE "
+            "header (x402 v2) with a base64-encoded signed EIP-3009 "
+            "authorization ('exact' scheme)."
+        )
+    names = [_network_display(str(entry.get("network"))) for entry in entries]
+    joined = " or ".join(names) if len(names) == 2 else ", ".join(names[:-1]) + f" or {names[-1]}"
+    return (
+        f"This endpoint requires an x402 USDC micropayment ({joined}). "
+        "Send a PAYMENT-SIGNATURE header (x402 v2) or an X-Payment header "
+        "(x402 v1) with a base64-encoded 'exact' scheme payment for one of "
+        "the accepted networks."
+    )
+
+
 FACILITATOR_DOWN_MESSAGE = "Payment verification is temporarily unavailable; try again."
 
 
@@ -1904,12 +2072,13 @@ def challenge_content(
     else:
         entries = [requirements]
         multi = False
-    if multi:
-        default_message = CHALLENGE_MESSAGE_MULTI
-    elif entries[0].get("network") == SOLANA_NETWORK:
-        default_message = CHALLENGE_MESSAGE_SOLANA
-    else:
-        default_message = CHALLENGE_MESSAGE
+    default_message = _challenge_message(entries)
+    # The v1 block lists only legs the facilitator settles in v1
+    # (Base/Solana); v2-only legs (Arbitrum/Polygon) must never be
+    # offered to v1 clients, who would build payments CDP cannot
+    # settle. With only v1-capable legs configured this is exactly
+    # the pre-Card-57 body.
+    v1_entries = [entry for entry in entries if _v1_capable(str(entry.get("network")))]
     content: dict = {
         "error": error,
         "message": message or default_message,
@@ -1917,7 +2086,7 @@ def challenge_content(
         "resource": _resource_info(entries[0]),
         "accepts": [v2_accepts_entry(entry) for entry in entries],
         # v1 clients need this to build a valid payment.
-        "paymentRequirements": entries if multi else entries[0],
+        "paymentRequirements": v1_entries if multi else (v1_entries[0] if v1_entries else []),
     }
     # Bazaar discovery metadata (additive; one block describes the
     # resource — identical across network legs).
@@ -2465,14 +2634,15 @@ def discovery_manifest() -> dict:
     pay_to = x402_pay_to() or None
     networks: list[dict] = []
     for name in requested_networks():
-        if name == NETWORK:
+        if name in EVM_LEGS:
             networks.append(
                 {
-                    "network": NETWORK,
+                    "network": name,
                     "asset": "USDC",
-                    "asset_contract": USDC_BASE_ADDRESS,
+                    "asset_contract": EVM_LEGS[name]["asset"],
                     "asset_decimals": USDC_DECIMALS,
-                    "pay_to": pay_to,
+                    "pay_to": x402_pay_to_evm(name) or None,
+                    "x402_versions": [1, 2] if EVM_LEGS[name]["v1_capable"] else [2],
                 }
             )
         elif name == SOLANA_NETWORK:
@@ -2483,6 +2653,7 @@ def discovery_manifest() -> dict:
                     "asset_contract": x402_asset_solana(),
                     "asset_decimals": USDC_DECIMALS,
                     "pay_to": x402_pay_to_solana() or None,
+                    "x402_versions": [1, 2],
                 }
             )
     return {
@@ -2559,6 +2730,18 @@ def warn_if_payments_live() -> None:
                 log.warning(
                     "X402 payments LIVE — real USDC charges on Base. Confirm AZ LLC is formed."
                 )
+        for evm_name in (ARBITRUM_NETWORK, POLYGON_NETWORK, *TESTNET_NETWORKS):
+            if evm_name in servable:
+                if evm_name in TESTNET_NETWORKS:
+                    log.warning(
+                        "X402 %s leg LIVE on TESTNET — test USDC only, no real charges.",
+                        _network_display(evm_name),
+                    )
+                else:
+                    log.warning(
+                        "X402 payments LIVE — real USDC charges on %s. Confirm AZ LLC is formed.",
+                        _network_display(evm_name),
+                    )
         if SOLANA_NETWORK in servable:
             if solana_facilitator_url() == DEFAULT_FACILITATOR_URL:
                 log.warning(
