@@ -145,11 +145,24 @@ def test_extensions_bazaar_http_and_mcp_forms_validate():
 
     mcp_ext = x402_mod._bazaar_extension("https://search.ioconnex.dev/mcp", "search_web")
     _validate_bazaar(mcp_ext)
-    assert mcp_ext["info"]["input"]["type"] == "mcp"
-    assert mcp_ext["info"]["input"]["toolName"] == "search_web"
-    assert mcp_ext["info"]["input"]["transport"] == "streamable-http"
-    assert mcp_ext["info"]["input"]["example"] == {"query": "x402 protocol news", "count": 5}
-    assert mcp_ext["info"]["input"]["inputSchema"]["required"] == ["query"]
+    # MCP resources are declared in the HTTP input form (type:"mcp" left
+    # CDP's validator no HTTP method to check — "input type is not http"
+    # — and no /paid/mcp resource ever cataloged despite settled
+    # payments; doc-convert live-verified 2026-11-21). The declared body
+    # is the JSON-RPC tools/call envelope the route actually accepts.
+    assert mcp_ext["info"]["input"]["type"] == "http"
+    assert mcp_ext["info"]["input"]["method"] == "POST"
+    assert mcp_ext["info"]["input"]["bodyType"] == "json"
+    body = mcp_ext["info"]["input"]["body"]
+    assert body["jsonrpc"] == "2.0"
+    assert body["method"] == "tools/call"
+    assert body["params"]["name"] == "search_web"
+    assert body["params"]["arguments"] == {"query": "x402 protocol news", "count": 5}
+    # The schema's arguments block is the tool's own input schema.
+    schema_args = mcp_ext["schema"]["properties"]["input"]["properties"]["body"]["properties"][
+        "params"
+    ]["properties"]["arguments"]
+    assert schema_args["required"] == ["query"]
 
 
 def test_challenge_carries_extensions_for_rest_route(monkeypatch):
@@ -185,8 +198,9 @@ def test_challenge_carries_extensions_for_mcp_tool_call(monkeypatch):
     assert resp.status_code == 402
     bazaar = resp.json()["extensions"]["bazaar"]
     _validate_bazaar(bazaar)
-    assert bazaar["info"]["input"]["type"] == "mcp"
-    assert bazaar["info"]["input"]["toolName"] == "search_web"
+    assert bazaar["info"]["input"]["type"] == "http"
+    assert bazaar["info"]["input"]["method"] == "POST"
+    assert bazaar["info"]["input"]["body"]["params"]["name"] == "search_web"
 
 
 def test_challenge_extensions_multi_network_shape(monkeypatch):
@@ -257,10 +271,12 @@ def test_paid_mcp_alias_challenge_price_and_bazaar(monkeypatch, tool, amount, bo
     assert challenge["accepts"][0]["amount"] == amount
     bazaar = challenge["extensions"]["bazaar"]
     _validate_bazaar(bazaar)
-    assert bazaar["info"]["input"]["type"] == "mcp"
-    assert bazaar["info"]["input"]["toolName"] == tool
+    assert bazaar["info"]["input"]["type"] == "http"
+    assert bazaar["info"]["input"]["method"] == "POST"
+    assert bazaar["info"]["input"]["body"]["method"] == "tools/call"
+    assert bazaar["info"]["input"]["body"]["params"]["name"] == tool
     # Body carries the same extension + v1 outputSchema envelope.
-    assert resp.json()["extensions"]["bazaar"]["info"]["input"]["toolName"] == tool
+    assert resp.json()["extensions"]["bazaar"]["info"]["input"]["body"]["params"]["name"] == tool
     envelope = resp.json()["paymentRequirements"]["outputSchema"]["input"]["bodyFields"]
     assert envelope["method"] == "tools/call"
     assert envelope["params"]["name"] == tool
@@ -276,7 +292,8 @@ def test_paid_mcp_alias_get_probe_gets_challenge(monkeypatch, tool, amount, body
     assert resp.status_code == 402
     challenge = _decode_payment_required(resp)
     assert challenge["accepts"][0]["amount"] == amount
-    assert challenge["extensions"]["bazaar"]["info"]["input"]["toolName"] == tool
+    assert challenge["extensions"]["bazaar"]["info"]["input"]["type"] == "http"
+    assert challenge["extensions"]["bazaar"]["info"]["input"]["body"]["params"]["name"] == tool
 
 
 def test_paid_mcp_alias_requirements_carry_output_schema():
@@ -517,3 +534,50 @@ def test_unknown_paths_are_never_challenged(monkeypatch):
     for path in ("/paid", "/paid/mcp", "/paid/nope", "/paid/fetch/extra", "/nope", "/a/b"):
         resp = xc.post(path, json={})
         assert resp.status_code == 404, path
+
+
+# --------------------------------- EXTENSION-RESPONSES logging (2026-12-06)
+#
+# CDP reports Bazaar discovery outcomes ONLY in the facilitator's
+# EXTENSION-RESPONSES header. The type:"mcp" declaration rejection was
+# invisible in Search/Prices logs for weeks because nothing read it;
+# _log_extension_responses (mirrored from doc-convert) closes that gap.
+
+
+def _resp_with_extension_header(payload):
+    import base64
+    import json
+
+    import httpx
+
+    headers = {}
+    if payload is not None:
+        headers["extension-responses"] = base64.b64encode(json.dumps(payload).encode()).decode()
+    return httpx.Response(200, headers=headers)
+
+
+def test_log_extension_responses_rejected(caplog):
+    resp = _resp_with_extension_header(
+        {"bazaar": {"status": "rejected", "rejectedReason": "input type is not http"}}
+    )
+    with caplog.at_level("WARNING", logger="search_mcp.x402"):
+        x402_mod._log_extension_responses(resp, "/settle")
+    assert "bazaar discovery REJECTED" in caplog.text
+    assert "input type is not http" in caplog.text
+
+
+def test_log_extension_responses_success(caplog):
+    resp = _resp_with_extension_header({"bazaar": {"status": "success"}})
+    with caplog.at_level("WARNING", logger="search_mcp.x402"):
+        x402_mod._log_extension_responses(resp, "/verify")
+    assert "bazaar discovery status=success" in caplog.text
+
+
+def test_log_extension_responses_missing_or_garbage_never_raises(caplog):
+    import httpx
+
+    x402_mod._log_extension_responses(httpx.Response(200), "/settle")
+    garbage = httpx.Response(200, headers={"extension-responses": "!!!not-base64!!!"})
+    with caplog.at_level("WARNING", logger="search_mcp.x402"):
+        x402_mod._log_extension_responses(garbage, "/settle")
+    assert "unparseable EXTENSION-RESPONSES header" in caplog.text
