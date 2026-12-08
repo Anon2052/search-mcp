@@ -729,8 +729,11 @@ def test_mcp_subscriber_key_covered_by_cap(stubbed_backends, monkeypatch, tmp_pa
         assert r.status_code == 200, r.text
         r = xc.post("/mcp", json=body, headers=headers)
         assert r.status_code == 429, r.text
-        assert r.json()["error"] == "subscriber_monthly_cap_exceeded"
-        assert r.json()["credits_used"] == 1.0
+        # /mcp errors speak JSON-RPC (MCPize fix 2026-12-08); the REST
+        # fields ride in error.data.
+        err = r.json()["error"]
+        assert err["data"]["error"] == "subscriber_monthly_cap_exceeded"
+        assert err["data"]["credits_used"] == 1.0
 
 
 def test_free_paths_cost_zero_and_are_never_gated(stubbed_backends, monkeypatch, tmp_path):

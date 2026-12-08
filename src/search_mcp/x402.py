@@ -2216,6 +2216,35 @@ def _challenge_response(content: dict, requirements: dict | list[dict]) -> JSONR
     return response
 
 
+def _is_mcp_path(path: str) -> bool:
+    return (
+        path == "/mcp"
+        or path.startswith("/mcp/")
+        or path == "/paid/mcp"
+        or path.startswith("/paid/mcp/")
+    )
+
+
+def _error_response(path: str, status_code: int, content: dict) -> JSONResponse:
+    """REST error shape on REST paths; JSON-RPC envelope on /mcp.
+
+    The 402 payment challenges deliberately keep the x402 wire shape on
+    every path (the x402 protocol and the CDP Bazaar catalog depend on
+    it); only the non-payment 429/503 errors are enveloped for MCP.
+    """
+    if _is_mcp_path(path):
+        code = -32000 if status_code == 429 else -32603
+        data = {k: v for k, v in content.items() if k != "message"}
+        error: dict = {"code": code, "message": content.get("message", "Error")}
+        if data:
+            error["data"] = data
+        return JSONResponse(
+            status_code=status_code,
+            content={"jsonrpc": "2.0", "id": None, "error": error},
+        )
+    return JSONResponse(status_code=status_code, content=content)
+
+
 def payment_required_response(
     requirements: dict | list[dict], reason: str | None = None
 ) -> JSONResponse:
@@ -2460,9 +2489,10 @@ class X402PaymentMiddleware(BaseHTTPMiddleware):
             verdict = check_subscriber_usage(sub_key, credit_cost)
             if verdict is not None:
                 if not verdict["ok"]:
-                    return JSONResponse(
-                        status_code=429,
-                        content={
+                    return _error_response(
+                        path,
+                        429,
+                        {
                             "error": "subscriber_monthly_cap_exceeded",
                             "message": (
                                 f"Pro monthly fair-use credit cap reached "
@@ -2505,9 +2535,10 @@ class X402PaymentMiddleware(BaseHTTPMiddleware):
             # Solana fee payer could not be resolved): fail closed rather
             # than serve a paid endpoint for free.
             log.error("x402 enabled but no servable network legs — failing closed")
-            return JSONResponse(
-                status_code=503,
-                content={
+            return _error_response(
+                path,
+                503,
+                {
                     "error": "payment_verification_unavailable",
                     "message": FACILITATOR_DOWN_MESSAGE,
                 },
@@ -2620,9 +2651,10 @@ class X402PaymentMiddleware(BaseHTTPMiddleware):
         except FacilitatorUnavailable as exc:
             # Fail closed: never serve paid content without verification.
             log.error("x402 facilitator unavailable: %s", exc)
-            return JSONResponse(
-                status_code=503,
-                content={
+            return _error_response(
+                path,
+                503,
+                {
                     "error": "payment_verification_unavailable",
                     "message": FACILITATOR_DOWN_MESSAGE,
                 },
