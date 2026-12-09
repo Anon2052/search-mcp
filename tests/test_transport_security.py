@@ -69,6 +69,15 @@ def test_unknown_host_rejected_421(client):
     assert r.status_code == 421
 
 
+def test_render_hostname_admitted(client):
+    # Directory health checkers (Glama) connect via the service's real
+    # Render hostname; Render suffixes taken names, so the admitted
+    # host is search-mcp-tgsn.onrender.com, not the bare service name.
+    r = client.post("/mcp", json=INIT, headers={**HEADERS, "Host": "search-mcp-tgsn.onrender.com"})
+    assert r.status_code == 200
+    assert '"result"' in r.text
+
+
 def test_unknown_method_is_jsonrpc_error(client):
     r = client.post(
         "/mcp",
