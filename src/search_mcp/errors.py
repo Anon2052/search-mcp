@@ -15,10 +15,15 @@ deliver that here:
    itself — argument-validation failures and unknown-tool calls — into
    the same shape, and appends the tool's usage hint to any tool error
    that still lacks one.
+4. Transport-level JSON-RPC errors from the MCP SDK below FastMCP
+   (bare -32601/-32602 messages and raw validation dumps) are hinted
+   by ``transport_error_hint`` here, applied by the envelope
+   middleware in ``rest_app`` which sees the raw request and response.
 """
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 from fastmcp.exceptions import NotFoundError, ToolError, ValidationError
@@ -89,6 +94,193 @@ def unknown_tool_message(tool_name: str, available: tuple[str, ...]) -> str:
         f"this server provides {len(available)} tool(s): {names}. "
         "Call tools/list to see each tool's arguments, then retry with one of those names.",
     )
+
+
+# --- Transport-level JSON-RPC error hints (layer 4) -------------------------
+# The MCP SDK rejects some malformed requests below FastMCP's middleware,
+# before any tool runs: a non-object "arguments", a missing tool name, a
+# batch-array body, an "initialize" with no params, an unknown method.
+# Those surface as bare JSON-RPC errors ("Invalid request parameters",
+# "Method not found") or raw validation dumps — no hint, no example.
+# The helpers below build the same Hint:/Example: guidance for them from
+# the request context, so a calling agent can fix its request and retry.
+
+# Methods this server answers (notifications/* are accepted silently).
+SUPPORTED_METHODS: tuple[str, ...] = (
+    "initialize",
+    "ping",
+    "tools/list",
+    "tools/call",
+    "resources/list",
+    "resources/read",
+    "resources/templates/list",
+    "prompts/list",
+    "prompts/get",
+    "logging/setLevel",
+    "notifications/*",
+)
+
+# A valid arguments object per tool, used as the structured example.
+TOOL_EXAMPLE_ARGUMENTS: dict[str, dict] = {
+    "search_web": {"query": "bitcoin price today", "count": 5},
+    "fetch_url": {"url": "https://example.com/article"},
+}
+
+_EXAMPLE_TOOLS_LIST_REQUEST: dict = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+
+_EXAMPLE_INITIALIZE_PARAMS: dict = {
+    "protocolVersion": "2025-06-18",
+    "capabilities": {},
+    "clientInfo": {"name": "example-client", "version": "1.0"},
+}
+
+_ENVELOPE_MESSAGE = "Invalid request: the body must be a single JSON-RPC 2.0 request object"
+
+_BARE_TRANSPORT_MESSAGES = ("Invalid request parameters", "Method not found")
+
+
+def is_bare_transport_error(code: object, message: object) -> bool:
+    """True for the unhinted SDK error shapes layer 4 rewrites.
+
+    Only -32601/-32602 errors whose message is a bare short string or a
+    raw validation dump qualify. Already-hinted errors, parse errors
+    (-32700), and every other code are left alone.
+    """
+    if code not in (-32601, -32602) or not isinstance(message, str):
+        return False
+    text = message.strip()
+    if "Hint:" in text:
+        return False
+    return (
+        text in _BARE_TRANSPORT_MESSAGES
+        or "pydantic.dev" in text
+        or text.startswith("Validation error:")
+    )
+
+
+def _example_params(tool_name: str) -> dict:
+    return {"name": tool_name, "arguments": TOOL_EXAMPLE_ARGUMENTS[tool_name]}
+
+
+def _tools_call_hint(params: object, tool_names: tuple[str, ...]) -> tuple[str, dict]:
+    """Hint + example params for a tools/call transport rejection."""
+    first_tool = tool_names[0] if tool_names else "search_web"
+    if not isinstance(params, dict):
+        example = _example_params(first_tool)
+        hint = (
+            'tools/call requires "params" as a JSON object with "name" (the tool '
+            'to run) and "arguments" (that tool\'s arguments object): '
+            '{"name": "<tool name>", "arguments": {...}}. '
+            f"Example: {json.dumps(example)}."
+        )
+        return hint, example
+    name = params.get("name")
+    if not isinstance(name, str) or name not in TOOL_USAGE:
+        names = ", ".join(tool_names)
+        example = _example_params(first_tool)
+        hint = (
+            f'"params.name" must be a string naming one of this server\'s tools: '
+            f"this server provides {len(tool_names)} tool(s): {names}. "
+            "Call tools/list to see each tool's arguments, then retry with one "
+            f"of those names. Example: {json.dumps(example)}."
+        )
+        return hint, example
+    hint = TOOL_USAGE[name]
+    if "arguments" in params:
+        arguments = params["arguments"]
+        if arguments is not None and not isinstance(arguments, dict):
+            hint = "'arguments' must be a JSON object. " + hint
+    return hint, _example_params(name)
+
+
+def transport_error_hint(
+    request: object,
+    code: int,
+    original_message: str,
+    *,
+    request_parsed: bool = True,
+    tool_names: tuple[str, ...] | None = None,
+) -> tuple[str, dict]:
+    """Build the hinted replacement for a bare transport error.
+
+    Returns ``(new_message, data)`` where the message keeps the short
+    original wording (or the envelope wording for body-shape failures)
+    plus a ``Hint:`` suffix, and ``data`` is the structured
+    ``{"hint": ..., "example": ...}`` form of the same guidance. The
+    caller preserves the HTTP status, JSON-RPC id, and error code.
+    ``request`` is the parsed request body; pass ``request_parsed=False``
+    when the body could not be captured (too large / unparseable) and a
+    generic hint is used instead.
+    """
+    names = tool_names or tuple(TOOL_USAGE)
+    method: str | None = None
+    params: object = None
+    params_present = False
+    envelope_failure = False
+    if request_parsed:
+        if not isinstance(request, dict):
+            envelope_failure = True
+        else:
+            raw_method = request.get("method")
+            method = raw_method if isinstance(raw_method, str) else None
+            params_present = "params" in request
+            params = request.get("params")
+            if method is None:
+                envelope_failure = True
+            elif params_present and params is not None and not isinstance(params, dict):
+                envelope_failure = True
+
+    if code == -32601:
+        example = dict(_EXAMPLE_TOOLS_LIST_REQUEST)
+        hint = (
+            f"this server supports these methods: {', '.join(SUPPORTED_METHODS)} "
+            "(notifications are accepted without a response). "
+            f"Example: {json.dumps(example)}."
+        )
+        base = "Method not found"
+    elif method == "tools/call":
+        hint, example = _tools_call_hint(params if params_present else None, names)
+        base = _ENVELOPE_MESSAGE if envelope_failure else "Invalid request parameters"
+    elif method == "initialize":
+        example = dict(_EXAMPLE_INITIALIZE_PARAMS)
+        hint = (
+            'initialize requires "params" as a JSON object with "protocolVersion" '
+            '(string), "capabilities" (object), and "clientInfo" (object with '
+            f'"name" and "version"). Example: {json.dumps(example)}.'
+        )
+        base = _ENVELOPE_MESSAGE if envelope_failure else "Invalid request parameters"
+    elif envelope_failure:
+        example = dict(_EXAMPLE_TOOLS_LIST_REQUEST)
+        hint = (
+            "send one JSON object per request — batch arrays are not accepted. "
+            'The object needs "jsonrpc": "2.0", a "method" string, an "id", '
+            f'and "params" as a JSON object when the method takes params. '
+            f"Example: {json.dumps(example)}."
+        )
+        base = _ENVELOPE_MESSAGE
+    elif method is not None:
+        example = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+        hint = (
+            f'"{method}" requires "params" as a JSON object matching the '
+            'method\'s schema (omit "params" entirely if the method takes '
+            f"none). Example: {json.dumps(example)}."
+        )
+        base = "Invalid request parameters"
+    else:
+        example = dict(_EXAMPLE_TOOLS_LIST_REQUEST)
+        hint = (
+            'send a single JSON-RPC 2.0 request object with "params" as a JSON '
+            f"object matching the method's schema. Example: {json.dumps(example)}."
+        )
+        base = "Invalid request parameters"
+
+    # Keep a bare original short message verbatim where it is not an
+    # envelope failure; raw validation dumps are replaced by the short
+    # wording above so no library internals reach the client.
+    if not envelope_failure and original_message.strip() in _BARE_TRANSPORT_MESSAGES:
+        base = original_message.strip()
+    data: dict = {"hint": hint, "example": example}
+    return hinted(base, hint), data
 
 
 class ErrorHintsMiddleware(Middleware):
