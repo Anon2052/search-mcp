@@ -50,15 +50,18 @@ DEFAULT_RATE_LIMIT = os.environ.get("RATE_LIMIT", "60/minute")
 # header (DNS-rebinding defense). FastMCP only enforces Host/Origin checks
 # when host_origin_protection is enabled with allowlists; without them the
 # checks are disabled. Defaults cover every host this service is
-# legitimately reached by (canonical CF hostname, the Render hostname
-# that stale directory listings still point at, and local dev/test
-# hosts). Absent Origin always passes (server-side MCP clients send
-# none); a present Origin must match the allowlist. Both lists are
-# env-overridable (comma-separated) so a new checker/client origin can
-# be admitted without a code change.
+# legitimately reached by (canonical CF hostname, the service's real
+# Render hostname that directory health checkers connect through, and
+# local dev/test hosts). Render appends a random suffix when a service
+# name is taken, so the Render hostname must be the service's actual
+# one (search-mcp-tgsn, not search-mcp) — a bare-name guess 421s
+# legitimate checkers. Absent Origin always passes (server-side MCP
+# clients send none); a present Origin must match the allowlist. Both
+# lists are env-overridable (comma-separated) so a new checker/client
+# origin can be admitted without a code change.
 _DEFAULT_MCP_ALLOWED_HOSTS = (
     "search.ioconnex.dev",
-    "search-mcp.onrender.com",
+    "search-mcp-tgsn.onrender.com",
     "localhost:*",
     "127.0.0.1:*",
     "testserver",
