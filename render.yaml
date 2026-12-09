@@ -3,7 +3,7 @@ services:
     name: search-mcp
     runtime: image
     image:
-      url: docker.io/ioconnex/search-mcp:20261209a
+      url: docker.io/ioconnex/search-mcp:20261209b
     healthCheckPath: /health
     plan: starter
     autoDeploy: true
