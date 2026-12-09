@@ -331,10 +331,12 @@ _ALIAS_CALL_CASES = [
 
 
 def _mcp_sse_result(resp):
-    """Parse the JSON payload of the first SSE data event (streamable HTTP)."""
+    """Parse the JSON-RPC payload (plain JSON; SSE branch kept for robustness)."""
     import json
 
     assert resp.status_code == 200, resp.text
+    if "application/json" in resp.headers["content-type"]:
+        return resp.json()
     assert "text/event-stream" in resp.headers["content-type"]
     for line in resp.text.splitlines():
         if line.startswith("data: "):

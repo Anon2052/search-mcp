@@ -220,6 +220,8 @@ def test_402_canonical_shape(stubbed_backends, monkeypatch):
 
 def _mcp_result_text(response):
     assert response.status_code == 200, response.text
+    if "application/json" in response.headers["content-type"]:
+        return response.json()
     for line in response.text.splitlines():
         if line.startswith("data: "):
             return json.loads(line[len("data: ") :])
