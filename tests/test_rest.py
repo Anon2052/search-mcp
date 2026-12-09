@@ -257,8 +257,11 @@ def _mcp_ping_body():
 
 
 def _mcp_result(response):
-    # Streamable HTTP answers as SSE: extract the JSON payload of the message event.
+    # json_response=True: streamable HTTP answers as plain JSON. (SSE
+    # framing branch kept so the helper also parses event-stream bodies.)
     assert response.status_code == 200, response.text
+    if "application/json" in response.headers["content-type"]:
+        return response.json()
     assert "text/event-stream" in response.headers["content-type"]
     for line in response.text.splitlines():
         if line.startswith("data: "):
