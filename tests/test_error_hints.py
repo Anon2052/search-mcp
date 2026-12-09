@@ -4,9 +4,17 @@ MCPize scores "Error Hints" per tool (2026-12-09 rescan: 0/15 on both
 search tools). These tests pin the fix: validation failures, unknown
 tools, and domain errors all return isError results whose text says
 what was wrong, what a valid call looks like, and an example.
+
+The transport-gap section pins the follow-up fix: malformed requests
+rejected by the MCP SDK below FastMCP (non-object arguments, missing
+tool name, batch bodies, unknown methods) used to return bare
+-32601/-32602 errors or raw validation dumps; they now carry the same
+Hint:/Example: guidance with status, code, and id preserved.
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,3 +129,188 @@ def test_tool_descriptions_document_errors(client):
     for name in ("search_web", "fetch_url"):
         assert "Errors:" in tools[name]["description"]
         assert "Example:" in tools[name]["description"]
+
+
+# --- Transport-level gap: SDK rejects below FastMCP -------------------------
+
+
+def _post_raw(client, payload, request_id=7):
+    return client.post("/mcp", json=payload, headers=HEADERS)
+
+
+def _assert_transport_hint(r, status: int, code: int, request_id=7) -> dict:
+    assert r.status_code == status
+    assert r.headers["content-type"].startswith("application/json")
+    body = r.json()
+    assert body["jsonrpc"] == "2.0"
+    assert body["id"] == request_id
+    error = body["error"]
+    assert error["code"] == code
+    assert "Hint:" in error["message"]
+    assert "pydantic.dev" not in error["message"]
+    assert "Validation error" not in error["message"]
+    # Structured form of the same guidance rides in data.
+    assert error["data"]["hint"] in error["message"]
+    assert "example" in error["data"]
+    return body
+
+
+def _tools_call_payload(params, request_id=7):
+    payload = {"jsonrpc": "2.0", "id": request_id, "method": "tools/call"}
+    if params is not ...:
+        payload["params"] = params
+    return payload
+
+
+@pytest.mark.parametrize("arguments", [[], "a string", 42])
+def test_transport_arguments_not_object_hinted(client, arguments):
+    r = _post_raw(client, _tools_call_payload({"name": "search_web", "arguments": arguments}))
+    body = _assert_transport_hint(r, 200, -32602)
+    message = body["error"]["message"]
+    assert "'arguments' must be a JSON object" in message
+    assert "Example:" in message
+    assert "bitcoin price today" in message
+    assert body["error"]["data"]["example"] == {
+        "name": "search_web",
+        "arguments": {"query": "bitcoin price today", "count": 5},
+    }
+
+
+def test_transport_arguments_array_fetch_url_hinted(client):
+    r = _post_raw(client, _tools_call_payload({"name": "fetch_url", "arguments": []}))
+    body = _assert_transport_hint(r, 200, -32602)
+    assert "https://example.com/article" in body["error"]["message"]
+
+
+@pytest.mark.parametrize("params", [{}, {"name": None}, {"name": 42}, {"arguments": {}}])
+def test_transport_name_missing_or_invalid_hinted(client, params):
+    r = _post_raw(client, _tools_call_payload(params))
+    body = _assert_transport_hint(r, 200, -32602)
+    message = body["error"]["message"]
+    assert "search_web" in message and "fetch_url" in message
+    assert "Example:" in message
+
+
+@pytest.mark.parametrize("params", [..., None])
+def test_transport_params_missing_or_null_hinted(client, params):
+    r = _post_raw(client, _tools_call_payload(params))
+    body = _assert_transport_hint(r, 200, -32602)
+    message = body["error"]["message"]
+    assert '"name"' in message and '"arguments"' in message
+    assert "Example:" in message
+
+
+def test_transport_params_array_is_hinted_envelope(client):
+    r = _post_raw(client, _tools_call_payload([]))
+    body = _assert_transport_hint(r, 400, -32602, request_id=None)
+    message = body["error"]["message"]
+    assert message.startswith("Invalid request: the body must be a single JSON-RPC")
+    assert "Example:" in message
+
+
+def test_transport_batch_body_is_hinted_envelope(client):
+    r = _post_raw(
+        client,
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        ],
+    )
+    body = _assert_transport_hint(r, 400, -32602, request_id=None)
+    message = body["error"]["message"]
+    assert "batch arrays are not accepted" in message
+    assert body["error"]["data"]["example"]["method"] == "tools/list"
+
+
+@pytest.mark.parametrize("payload", ["hello", 42, None, True])
+def test_transport_non_object_body_is_hinted_envelope(client, payload):
+    # Raw content: json=None would send no body at all, not a JSON null.
+    r = client.post(
+        "/mcp",
+        content=json.dumps(payload).encode(),
+        headers={**HEADERS, "Content-Type": "application/json"},
+    )
+    _assert_transport_hint(r, 400, -32602, request_id=None)
+
+
+def test_transport_not_jsonrpc_object_is_hinted_envelope(client):
+    r = _post_raw(client, {"hello": "world"})
+    _assert_transport_hint(r, 400, -32602, request_id=None)
+
+
+def test_transport_initialize_without_params_hinted(client):
+    r = _post_raw(client, {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    body = _assert_transport_hint(r, 200, -32602, request_id=1)
+    message = body["error"]["message"]
+    assert "protocolVersion" in message and "clientInfo" in message
+    example = body["error"]["data"]["example"]
+    assert example["capabilities"] == {}
+    # The example params are a working initialize call.
+    ok = _post_raw(client, {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": example})
+    assert ok.status_code == 200
+    assert "result" in ok.json()
+
+
+def test_transport_unknown_method_hinted(client):
+    r = _post_raw(client, {"jsonrpc": "2.0", "id": 9, "method": "bogus/method"})
+    body = _assert_transport_hint(r, 200, -32601, request_id=9)
+    message = body["error"]["message"]
+    assert message.startswith("Method not found")
+    assert "tools/call" in message and "tools/list" in message
+    assert body["error"]["data"]["method"] == "bogus/method"
+
+
+def test_transport_per_tool_mount_hint_names_only_its_tool(client):
+    r = client.post(
+        "/paid/mcp/fetch_url",
+        json=_tools_call_payload({"name": "fetch_url", "arguments": "x"}),
+        headers=HEADERS,
+    )
+    body = _assert_transport_hint(r, 200, -32602)
+    assert "https://example.com/article" in body["error"]["message"]
+
+
+def test_transport_success_response_untouched(client):
+    r = _post_raw(client, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, request_id=2)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["id"] == 2
+    assert "error" not in body
+    assert {t["name"] for t in body["result"]["tools"]} == {"search_web", "fetch_url"}
+
+
+def test_transport_parse_error_untouched(client):
+    r = client.post(
+        "/mcp",
+        content=b"this is not json{{{",
+        headers={**HEADERS, "Content-Type": "application/json"},
+    )
+    assert r.status_code == 400
+    body = r.json()
+    assert body["error"]["code"] == -32700
+    assert body["error"]["message"].startswith("Parse error")
+    assert "Hint:" not in body["error"]["message"]
+
+
+def test_transport_notification_still_202(client):
+    r = _post_raw(client, {"jsonrpc": "2.0", "method": "bogus/method"})
+    assert r.status_code == 202
+
+
+def test_transport_402_challenge_untouched(client, monkeypatch):
+    # x402 on with the free tier off: a malformed tools/call must get the
+    # exact 402 challenge, never a hinted rewrite (402 bytes are the
+    # payment contract and stay byte-identical).
+    monkeypatch.setenv("X402_ENABLED", "true")
+    monkeypatch.setenv("X402_PAY_TO", "0x000000000000000000000000000000000000dEaD")
+    monkeypatch.setenv("X402_FACILITATOR_URL", "https://x402.test/facilitator")
+    monkeypatch.setenv("FREE_TIER_ENABLED", "false")
+    with TestClient(create_app()) as paid:
+        r = paid.post(
+            "/mcp",
+            json=_tools_call_payload({"name": "search_web", "arguments": []}),
+            headers=HEADERS,
+        )
+    assert r.status_code == 402
+    assert "Hint:" not in r.text
+    assert r.json()["x402Version"] == 2
