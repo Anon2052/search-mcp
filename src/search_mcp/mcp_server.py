@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from . import SERVER_VERSION
 from . import fetch as _fetch
 from . import search as _search
+from .errors import ErrorHintsMiddleware
 from .skills import (
     SKILL_MD,
     SKILL_MIME,
@@ -25,9 +30,12 @@ mcp = FastMCP(
         "search_web: query string + result count -> list of {title, url, snippet}. "
         "fetch_url: fetch a public http(s) URL -> main text content. "
         "Private/loopback hosts are rejected. "
+        "Tool errors return isError results whose text names the problem "
+        "and carries a Hint: with the valid call shape and an example. "
         f"Skill: {SKILL_URI} (usage instructions for these tools; "
         "SEP-2640: enumerate via skills/list, fetch one via skills/get)."
     ),
+    middleware=[ErrorHintsMiddleware(("search_web", "fetch_url"))],
 )
 
 
@@ -38,18 +46,41 @@ mcp = FastMCP(
         read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=True
     ),
 )
-def search_web(query: str, count: int = 5) -> list[dict]:
+def search_web(
+    query: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=1000,
+            examples=["bitcoin price today"],
+        ),
+    ],
+    count: Annotated[
+        int,
+        Field(ge=1, le=10, examples=[5]),
+    ] = 5,
+) -> list[dict]:
     """Search the web and return titles, URLs, and snippets.
 
     Use to discover pages on a topic when you do not already have a
     specific URL. Returns ranked result summaries only — to read the
     full text of one result page, pass its URL to fetch_url.
 
+    Example: {"query": "bitcoin price today", "count": 5}
+
+    Errors: an empty query, a non-integer count, or a count outside
+    1-10 returns an isError result naming the argument and the valid
+    range. A backend failure returns an isError result advising a
+    retry. Every error text carries a Hint: with the valid call shape.
+
     Args:
-        query: The search query.
-        count: Maximum results to return (1-10, default 5).
+        query: The search query (non-empty string, max 1000 chars).
+        count: Maximum results to return (integer 1-10, default 5).
     """
-    return _search.search_web(query, count=count)
+    try:
+        return _search.search_web(query, count=count)
+    except _search.SearchError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool(
@@ -59,13 +90,42 @@ def search_web(query: str, count: int = 5) -> list[dict]:
         read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=True
     ),
 )
-def fetch_url(url: str) -> str:
+def fetch_url(
+    url: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=4096,
+            examples=["https://example.com/article"],
+        ),
+    ],
+) -> str:
     """Fetch a public http(s) URL and return its main text content as plain text.
 
+    Use to read one specific page you already have the URL for — for
+    example a result URL from search_web. Returns the page's main text
+    with markup, scripts, and navigation stripped. Only public
+    internet hosts are fetched: private, loopback, and link-local
+    addresses are rejected, redirects are followed up to 5 hops, and
+    pages over 5 MB or without readable text return an error.
+
+    Example: {"url": "https://example.com/article"}
+
+    Errors: a non-http(s) URL, a missing hostname, an unresolvable or
+    non-public host, an HTTP error status, a timeout, an unsupported
+    content type, or a page with no extractable text returns an
+    isError result naming the failure. Every error text carries a
+    Hint: with the valid call shape and the next step to try.
+
     Args:
-        url: The http(s) URL to fetch. Private/loopback hosts are rejected.
+        url: The http(s) URL to fetch (public host with a hostname,
+            e.g. https://example.com/page). Private/loopback hosts
+            are rejected.
     """
-    return _fetch.fetch_url(url)
+    try:
+        return _fetch.fetch_url(url)
+    except _fetch.FetchError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.resource(
@@ -103,8 +163,11 @@ def _single_tool_server(tool_name: str, title: str, annotations, fn) -> FastMCP:
         instructions=(
             f"Single-tool endpoint for the search-mcp {tool_name} tool. "
             "This server exposes exactly one tool; the full tool set lives "
-            "on the aggregate search-mcp server."
+            "on the aggregate search-mcp server. "
+            "Tool errors return isError results whose text names the "
+            "problem and carries a Hint: with the valid call shape."
         ),
+        middleware=[ErrorHintsMiddleware((tool_name,))],
     )
     srv.tool(name=tool_name, title=title, annotations=annotations)(fn)
     return srv

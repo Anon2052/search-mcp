@@ -14,6 +14,8 @@ import os
 
 from tavily import TavilyClient
 
+from .errors import hinted
+
 MAX_RESULTS = 10
 _SNIPPET_CHARS = 2000
 
@@ -26,7 +28,10 @@ def _api_key() -> str:
     key = os.environ.get("SEARCH_API_KEY", "").strip()
     if not key:
         raise SearchError(
-            "search backend not configured: set the SEARCH_API_KEY environment variable"
+            hinted(
+                "search backend not configured: set the SEARCH_API_KEY environment variable",
+                "this is a server configuration issue, not a problem with your call; retry later",
+            )
         )
     return key
 
@@ -40,17 +45,33 @@ def search_web(query: str, count: int = 5) -> list[dict]:
     """
     query = (query or "").strip()
     if not query:
-        raise SearchError("search: query must not be empty")
+        raise SearchError(
+            hinted(
+                "search: query must not be empty",
+                'pass a non-empty search string, e.g. {"query": "bitcoin price '
+                'today", "count": 5}; count is an integer 1-10 (default 5)',
+            )
+        )
     try:
         count = max(1, min(int(count), MAX_RESULTS))
     except (TypeError, ValueError) as exc:
-        raise SearchError(f"search: invalid count ({exc})") from exc
+        raise SearchError(
+            hinted(
+                f"search: invalid count ({exc})",
+                "count must be an integer between 1 and 10 (default 5)",
+            )
+        ) from exc
 
     client = TavilyClient(api_key=_api_key())
     try:
         resp = client.search(query, max_results=count, search_depth="basic")
     except Exception as exc:  # Tavily SDK errors -> SearchError; never leak the key
-        raise SearchError(f"search: backend request failed ({type(exc).__name__})") from exc
+        raise SearchError(
+            hinted(
+                f"search: backend request failed ({type(exc).__name__})",
+                "the search backend failed the request; retry, or simplify the query and try again",
+            )
+        ) from exc
 
     results: list[dict] = []
     for item in resp.get("results", []) or []:
