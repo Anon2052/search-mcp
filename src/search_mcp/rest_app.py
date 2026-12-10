@@ -407,6 +407,11 @@ class _McpEnvelopeMiddleware:
             )
             if isinstance(error.get("data"), str) and error["data"]:
                 data["method"] = error["data"]
+            elif isinstance(error.get("data"), dict):
+                # Keep structured context the SDK attached (e.g. the
+                # missing resource URI) alongside the hint/example.
+                for key, value in error["data"].items():
+                    data.setdefault(key, value)
             new_error = dict(error)
             new_error["message"] = new_message
             new_error["data"] = data
