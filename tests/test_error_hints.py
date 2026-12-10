@@ -314,3 +314,95 @@ def test_transport_402_challenge_untouched(client, monkeypatch):
     assert r.status_code == 402
     assert "Hint:" not in r.text
     assert r.json()["x402Version"] == 2
+
+
+# --- Structured error form + plain corrective phrasing (rubric round 3) ---
+# Error results carry the same guidance as machine-readable
+# structuredContent, validation problems read as "must be ..." fix
+# instructions with a valid example, and prompts/resources not-found
+# errors are hinted like every other error surface.
+
+
+def _structured_error(body: dict) -> dict:
+    result = body["result"]
+    assert result["isError"] is True
+    return result["structuredContent"]["error"]
+
+
+def test_missing_query_error_has_structured_form(client):
+    body = _call(client, "search_web", {})
+    err = _structured_error(body)
+    assert err["code"] == "invalid_arguments"
+    assert err["tool"] == "search_web"
+    assert "query" in err["message"]
+    assert "Hint:" in err["message"]
+    assert err["hint"]
+    assert err["example"]["arguments"] == {"query": "bitcoin price today", "count": 5}
+    assert err["problems"][0]["argument"] == "query"
+
+
+def test_validation_text_uses_plain_corrective_phrasing(client):
+    text = _error_text(_call(client, "search_web", {}))
+    assert "'query' must be a non-empty string" in text
+    assert "Valid example:" in text
+    text = _error_text(_call(client, "search_web", {"query": "x", "count": "five"}))
+    assert "'count' must be an integer between 1 and 10" in text
+    assert "Valid example: 5" in text
+    assert "unable to parse" not in text  # no raw validator wording
+    text = _error_text(_call(client, "fetch_url", {"url": 42}))
+    assert "'url' must be a public http(s) URL" in text
+
+
+def test_multi_problem_error_lists_each_argument(client):
+    body = _call(client, "search_web", {"query": 42, "count": "x"})
+    err = _structured_error(body)
+    assert {p["argument"] for p in err["problems"]} == {"query", "count"}
+    text = _error_text(body)
+    assert "'query' must be" in text and "'count' must be" in text
+
+
+def test_domain_error_has_structured_form(client):
+    body = _call(client, "fetch_url", {"url": "ftp://example.com/file"})
+    err = _structured_error(body)
+    assert err["code"] == "tool_error"
+    assert "only http(s)" in err["message"]
+    assert "http" in err["hint"]
+    assert err["example"]["arguments"] == {"url": "https://example.com/article"}
+
+
+def test_unknown_tool_error_has_structured_form(client):
+    body = _call(client, "no_such_tool", {})
+    err = _structured_error(body)
+    assert err["code"] == "unknown_tool"
+    assert "search_web" in err["hint"] and "fetch_url" in err["hint"]
+
+
+def test_prompts_get_unknown_prompt_hinted(client):
+    r = _post_raw(
+        client,
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "prompts/get",
+            "params": {"name": "nope", "arguments": {}},
+        },
+    )
+    assert r.status_code == 200
+    err = r.json()["error"]
+    assert err["code"] == -32602
+    assert "Unknown prompt" in err["message"]
+    assert "Hint:" in err["message"]
+    assert "prompts/list" in err["data"]["hint"]
+
+
+def test_resources_read_not_found_hinted(client):
+    r = _post_raw(
+        client,
+        {"jsonrpc": "2.0", "id": 7, "method": "resources/read", "params": {"uri": "file:///nope"}},
+    )
+    assert r.status_code == 200
+    err = r.json()["error"]
+    assert err["code"] == -32602
+    assert "Hint:" in err["message"]
+    assert err["data"]["uri"] == "file:///nope"  # SDK context preserved
+    assert err["data"]["example"] == {"uri": "skill://search-mcp/SKILL.md"}
