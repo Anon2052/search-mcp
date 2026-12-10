@@ -60,7 +60,7 @@ def test_server_info_version_matches_registry():
 
     info = _run(go(mcp))
     assert info.name == "search-mcp"
-    assert info.version == SERVER_VERSION == "4.0.6"
+    assert info.version == SERVER_VERSION == "4.0.7"
     for tool_name, server in TOOL_SERVERS.items():
         tool_info = _run(go(server))
         assert tool_info.name == f"search-mcp-{tool_name}"
