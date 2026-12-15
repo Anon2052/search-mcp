@@ -652,7 +652,7 @@ _SEARCH_RESULT_ITEM_SCHEMA = {
 
 _SEARCH_EXAMPLE_RESULT = {
     "title": "Example result title",
-    "url": "https://example.com/article",
+    "url": "https://ioconnex.dev/demo/product",
     "snippet": "Example result snippet.",
 }
 
@@ -685,7 +685,7 @@ _BAZAAR_TOOLS: dict[str, dict] = {
             "properties": {"url": {"type": "string"}},
             "required": ["url"],
         },
-        "example_args": {"url": "https://example.com/article"},
+        "example_args": {"url": "https://ioconnex.dev/demo/product"},
         "output_schema": {"type": "string"},
         "output_example": "Example page text.",
     },
@@ -719,7 +719,7 @@ _BAZAAR_ROUTES: dict[str, dict] = {
     "/fetch": {
         "tool": "fetch_url",
         "body_type": "json",
-        "body_example": {"url": "https://example.com/article"},
+        "body_example": {"url": "https://ioconnex.dev/demo/product"},
         "body_schema": {
             "type": "object",
             "properties": {"url": {"type": "string"}},

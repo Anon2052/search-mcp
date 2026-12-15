@@ -90,7 +90,7 @@ def test_fetch_non_http_error_carries_hint(client):
     text = _error_text(_call(client, "fetch_url", {"url": "ftp://example.com/file"}))
     assert "only http(s)" in text
     assert "Hint:" in text
-    assert "https://example.com" in text
+    assert "https://ioconnex.dev/demo/product" in text
 
 
 def test_fetch_private_host_error_carries_hint(client):
@@ -179,7 +179,7 @@ def test_transport_arguments_not_object_hinted(client, arguments):
 def test_transport_arguments_array_fetch_url_hinted(client):
     r = _post_raw(client, _tools_call_payload({"name": "fetch_url", "arguments": []}))
     body = _assert_transport_hint(r, 200, -32602)
-    assert "https://example.com/article" in body["error"]["message"]
+    assert "https://ioconnex.dev/demo/product" in body["error"]["message"]
 
 
 @pytest.mark.parametrize("params", [{}, {"name": None}, {"name": 42}, {"arguments": {}}])
@@ -267,7 +267,7 @@ def test_transport_per_tool_mount_hint_names_only_its_tool(client):
         headers=HEADERS,
     )
     body = _assert_transport_hint(r, 200, -32602)
-    assert "https://example.com/article" in body["error"]["message"]
+    assert "https://ioconnex.dev/demo/product" in body["error"]["message"]
 
 
 def test_transport_success_response_untouched(client):
@@ -367,7 +367,7 @@ def test_domain_error_has_structured_form(client):
     assert err["code"] == "tool_error"
     assert "only http(s)" in err["message"]
     assert "http" in err["hint"]
-    assert err["example"]["arguments"] == {"url": "https://example.com/article"}
+    assert err["example"]["arguments"] == {"url": "https://ioconnex.dev/demo/product"}
 
 
 def test_unknown_tool_error_has_structured_form(client):

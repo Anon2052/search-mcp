@@ -117,7 +117,7 @@ def test_requirements_carry_output_schema_for_mcp_tool_call():
     body = req["outputSchema"]["input"]["bodyFields"]
     assert body["method"] == "tools/call"
     assert body["params"]["name"] == "fetch_url"
-    assert body["params"]["arguments"] == {"url": "https://example.com/article"}
+    assert body["params"]["arguments"] == {"url": "https://ioconnex.dev/demo/product"}
     assert req["outputSchema"]["output"] == {"type": "string"}
 
 
@@ -478,7 +478,7 @@ def test_paid_fetch_challenge_price_and_bazaar(monkeypatch):
     _validate_bazaar(bazaar)
     assert bazaar["info"]["input"]["type"] == "http"
     assert bazaar["info"]["input"]["method"] == "POST"
-    assert bazaar["info"]["input"]["body"]["url"] == "https://example.com/article"
+    assert bazaar["info"]["input"]["body"]["url"] == "https://ioconnex.dev/demo/product"
     # Body carries the same extension + v1 outputSchema envelope.
     assert resp.json()["extensions"]["bazaar"]["info"]["input"]["type"] == "http"
     assert resp.json()["paymentRequirements"]["outputSchema"]["input"]["method"] == "POST"

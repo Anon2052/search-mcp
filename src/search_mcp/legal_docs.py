@@ -357,7 +357,7 @@ LANDING_PAGE: str = """<!DOCTYPE html>
 
     <div id="paneFetch" style="display:none">
       <div class="row">
-        <input type="text" id="urlIn" placeholder="https://example.com/article">
+        <input type="text" id="urlIn" placeholder="https://ioconnex.dev/demo/product">
         <button class="go" id="urlBtn">Fetch</button>
       </div>
     </div>
