@@ -20,9 +20,11 @@ Env:
 
 Free tier: when x402 is enabled, anonymous callers (no subscriber key, no
 X-Payment) draw from a monthly free credit bucket keyed by client IP
-(``FREE_MONTHLY_CREDITS``, default 50 credits = $0.50 of calls at list
-price; kill switch ``FREE_TIER_ENABLED``, default on). Aligned across all
-three connectors — Scott's call, 2026-10-21: directory scanners and
+(``FREE_MONTHLY_CREDITS``, default 10 credits = $0.10 of calls at list
+price; kill switch ``FREE_TIER_ENABLED``, default on), bounded globally by
+``FREE_GLOBAL_MONTHLY_CREDITS`` (default 3000 credits/month across all
+IPs — the cost circuit breaker; Scott's call, 2026-12-15, after Tavily
+PAYGO burn from free-tier/checker traffic). Directory scanners and
 reviewers cannot pay per call, so the bucket is what lets them (and new
 users) evaluate the tools. Exhaustion -> HTTP 402 ``free_tier_exhausted``
 (429 stays exclusive to the subscriber cap). IPs are stored as SHA-256
@@ -82,6 +84,15 @@ CREATE TABLE IF NOT EXISTS x402_seen_signatures (
 CREATE TABLE IF NOT EXISTS free_tier_usage (
     ip_hash    TEXT PRIMARY KEY,
     month      TEXT NOT NULL,
+    credits    REAL NOT NULL DEFAULT 0,
+    updated_at TEXT
+);
+
+-- Free tier global budget: one row per calendar month, total free credits
+-- served across ALL IPs. Bounds upstream (Tavily) cost regardless of IP
+-- rotation. See record_free_tier_usage.
+CREATE TABLE IF NOT EXISTS free_tier_global_usage (
+    month      TEXT PRIMARY KEY,
     credits    REAL NOT NULL DEFAULT 0,
     updated_at TEXT
 );
@@ -521,12 +532,21 @@ def get_subscriber_credit_usage(token: str) -> dict | None:
 # ---------------------------------------------------------------------------
 # Free tier: monthly anonymous credit bucket keyed by client IP.
 #
-# Business decision — Scott's call (aligned across search / doc-convert /
-# price-tracker, 2026-10-21). Default 50 credits = $0.50 of API calls at
-# x402 list prices (1 credit = $0.01). Same credit math as the subscriber
-# cap: ``credits_for_price_usdc`` is the single conversion — billing never
-# prices a call itself; the x402 price map does.
-_DEFAULT_FREE_MONTHLY_CREDITS = 50.0
+# Business decision — Scott's call, 2026-12-15: per-IP bucket cut 50 -> 10
+# credits for Web Search only (the Tavily cost driver; convert/prices/trust
+# free tiers cost infra only and stay at 50). 10 credits = $0.10 of API
+# calls at x402 list prices (1 credit = $0.01). Same credit math as the
+# subscriber cap: ``credits_for_price_usdc`` is the single conversion —
+# billing never prices a call itself; the x402 price map does.
+_DEFAULT_FREE_MONTHLY_CREDITS = 10.0
+
+# Global monthly free-credit budget across all IPs (circuit breaker).
+# Arithmetic: 3000 free search credits ~= 3000 Tavily basic credits;
+# Tavily includes 1000 free, PAYGO $0.008/credit -> worst-case free-tier
+# upstream cost (3000-1000)*$0.008 = $16/month, vs ~$96/month projected
+# unbounded in Dec 2026. Env override FREE_GLOBAL_MONTHLY_CREDITS;
+# zero = no free calls at all.
+_DEFAULT_FREE_GLOBAL_MONTHLY_CREDITS = 3000.0
 
 
 def free_tier_enabled() -> bool:
@@ -535,25 +555,33 @@ def free_tier_enabled() -> bool:
     return _env_flag("FREE_TIER_ENABLED", "true")
 
 
-def _free_monthly_credit_limit() -> float:
-    """Resolved monthly free credit bucket: env override -> baked-in
-    default. Zero is a legitimate value (no free calls); negative or
-    non-numeric values fall back to the default."""
-    raw = os.environ.get("FREE_MONTHLY_CREDITS", "").strip()
+def _credit_limit_from_env(name: str, default: float) -> float:
+    """Resolved credit limit: env override -> baked-in default. Zero is a
+    legitimate value (no free calls); negative or non-numeric values fall
+    back to the default."""
+    raw = os.environ.get(name, "").strip()
     if not raw:
-        return _DEFAULT_FREE_MONTHLY_CREDITS
+        return default
     try:
         value = float(raw)
     except ValueError:
         value = -1.0
     if value < 0 or value != value or value in (float("inf"), float("-inf")):
-        log.warning(
-            "invalid FREE_MONTHLY_CREDITS=%r; using default %g",
-            raw,
-            _DEFAULT_FREE_MONTHLY_CREDITS,
-        )
-        return _DEFAULT_FREE_MONTHLY_CREDITS
+        log.warning("invalid %s=%r; using default %g", name, raw, default)
+        return default
     return value
+
+
+def _free_monthly_credit_limit() -> float:
+    """Per-IP monthly free credit bucket."""
+    return _credit_limit_from_env("FREE_MONTHLY_CREDITS", _DEFAULT_FREE_MONTHLY_CREDITS)
+
+
+def _free_global_monthly_credit_limit() -> float:
+    """Global monthly free credit budget across all IPs."""
+    return _credit_limit_from_env(
+        "FREE_GLOBAL_MONTHLY_CREDITS", _DEFAULT_FREE_GLOBAL_MONTHLY_CREDITS
+    )
 
 
 def record_free_tier_usage(ip: str, credit_cost: float) -> dict:
@@ -564,8 +592,14 @@ def record_free_tier_usage(ip: str, credit_cost: float) -> dict:
     rejected and deduct NOTHING. Zero-cost calls are always allowed, even
     at a zero credit limit.
 
+    Two buckets gate every free call: the per-IP bucket AND the global
+    monthly budget across all IPs (``FREE_GLOBAL_MONTHLY_CREDITS``).
+    Either exhausted -> rejected, deducting from NEITHER. ``scope`` in
+    the verdict names which bucket denied ("ip" / "global").
+
     Returns ``{"allowed": bool, "credits_used": float, "free_limit":
-    float, "resets_at": str}``.
+    float, "global_credits_used": float, "global_free_limit": float,
+    "scope": str | None, "resets_at": str}``.
 
     Concurrency: the read-modify-write rides SQLite's single-writer lock,
     so cap enforcement under heavy concurrency is best-effort — the same
@@ -575,6 +609,7 @@ def record_free_tier_usage(ip: str, credit_cost: float) -> dict:
     ip_hash = hashlib.sha256(ip.encode("utf-8")).hexdigest()
     month = _current_month_utc()
     limit = _free_monthly_credit_limit()
+    global_limit = _free_global_monthly_credit_limit()
     conn = _db()
     try:
         row = conn.execute(
@@ -582,15 +617,25 @@ def record_free_tier_usage(ip: str, credit_cost: float) -> dict:
             (ip_hash,),
         ).fetchone()
         used = float(row["credits"]) if row is not None and row["month"] == month else 0.0
+        grow = conn.execute(
+            "SELECT credits FROM free_tier_global_usage WHERE month = ?",
+            (month,),
+        ).fetchone()
+        global_used = float(grow["credits"]) if grow is not None else 0.0
         verdict = {
             "credits_used": round(used, 1),
             "free_limit": limit,
+            "global_credits_used": round(global_used, 1),
+            "global_free_limit": global_limit,
+            "scope": None,
             "resets_at": _next_month_start_iso(),
         }
         if credit_cost <= 0:
             return {"allowed": True, **verdict}
         if used + credit_cost > limit:
-            return {"allowed": False, **verdict}
+            return {"allowed": False, **{**verdict, "scope": "ip"}}
+        if global_used + credit_cost > global_limit:
+            return {"allowed": False, **{**verdict, "scope": "global"}}
         conn.execute(
             """
             INSERT INTO free_tier_usage (ip_hash, month, credits, updated_at)
@@ -606,8 +651,25 @@ def record_free_tier_usage(ip: str, credit_cost: float) -> dict:
             """,
             (ip_hash, month, credit_cost, _now_iso()),
         )
+        conn.execute(
+            """
+            INSERT INTO free_tier_global_usage (month, credits, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(month) DO UPDATE SET
+                credits = free_tier_global_usage.credits + excluded.credits,
+                updated_at = excluded.updated_at
+            """,
+            (month, credit_cost, _now_iso()),
+        )
         conn.commit()
-        return {"allowed": True, **{**verdict, "credits_used": round(used + credit_cost, 1)}}
+        return {
+            "allowed": True,
+            **{
+                **verdict,
+                "credits_used": round(used + credit_cost, 1),
+                "global_credits_used": round(global_used + credit_cost, 1),
+            },
+        }
     finally:
         conn.close()
 
@@ -625,11 +687,18 @@ def get_free_tier_usage(ip: str) -> dict:
         ).fetchone()
         if row is not None and row["month"] == month:
             used = float(row["credits"])
+        grow = conn.execute(
+            "SELECT credits FROM free_tier_global_usage WHERE month = ?",
+            (month,),
+        ).fetchone()
+        global_used = float(grow["credits"]) if grow is not None else 0.0
     finally:
         conn.close()
     return {
         "credits_used": round(used, 1),
         "free_limit": _free_monthly_credit_limit(),
+        "global_credits_used": round(global_used, 1),
+        "global_free_limit": _free_global_monthly_credit_limit(),
         "resets_at": _next_month_start_iso(),
         "period": month,
     }

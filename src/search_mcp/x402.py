@@ -31,8 +31,10 @@ valid.
 
 Free tier: when x402 is on, anonymous callers (no subscriber key, no
 X-Payment) draw from a monthly free credit bucket keyed by client IP
-(``FREE_MONTHLY_CREDITS``, default 50 — Scott's call, aligned across all
-three connectors 2026-10-21; kill switch ``FREE_TIER_ENABLED``). Same
+(``FREE_MONTHLY_CREDITS``, default 10 for Web Search — Scott's call
+2026-12-15 — plus a global monthly budget
+``FREE_GLOBAL_MONTHLY_CREDITS``, default 3000; kill switch
+``FREE_TIER_ENABLED``). Same
 credit math as subscribers (``billing.credits_for_price_usdc`` on the
 single per-tool price map). Exhaustion -> HTTP 402 ``free_tier_exhausted``
 — 429 stays exclusive to the subscriber cap. Abuse backstop is the
@@ -2267,12 +2269,19 @@ def free_tier_exhausted_response(usage: dict, requirements: dict | list[dict]) -
     the same canonical x402 payment challenge so the caller can pay per
     call immediately, plus the free-tier usage fields.
     """
+    if usage.get("scope") == "global":
+        detail = (
+            "the global monthly free budget "
+            f"({usage.get('global_credits_used')} of "
+            f"{usage.get('global_free_limit')} free credits) is spent"
+        )
+    else:
+        detail = f"{usage['credits_used']} of {usage['free_limit']} free credits used this month"
     content = challenge_content(
         "free_tier_exhausted",
         requirements,
         message=(
-            f"Free tier exhausted: {usage['credits_used']} of {usage['free_limit']} "
-            f"free credits used this month (resets {usage['resets_at']}). "
+            f"Free tier exhausted: {detail} (resets {usage['resets_at']}). "
             "Pay per call with x402 or subscribe for $9/mo ($10 of calls included)."
         ),
     )
@@ -2280,6 +2289,9 @@ def free_tier_exhausted_response(usage: dict, requirements: dict | list[dict]) -
         {
             "credits_used": usage["credits_used"],
             "free_limit": usage["free_limit"],
+            "global_credits_used": usage.get("global_credits_used"),
+            "global_free_limit": usage.get("global_free_limit"),
+            "scope": usage.get("scope"),
             "resets_at": usage["resets_at"],
         }
     )

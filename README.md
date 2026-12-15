@@ -18,7 +18,7 @@ Web search + URL fetch MCP server (streamable HTTP) + REST API. Connector #2 in 
 - `POST /fetch` → `{"url"}` → `{"text"}`
 - `POST /mcp` → MCP over streamable HTTP (stateless)
 
-60/min per-IP rate limit (`RATE_LIMIT`). Per-call payments via x402 (USDC on Base, facilitator-verified) are **live** on the hosted service since Oct 20, 2026, with 50 free calls per IP per month; monthly plans via Stripe are off by default (`STRIPE_ENABLED=false`).
+60/min per-IP rate limit (`RATE_LIMIT`). Per-call payments via x402 (USDC on Base, facilitator-verified) are **live** on the hosted service since Oct 20, 2026, with 10 free calls per IP per month (global free budget 3,000 calls/month; paid x402 unaffected); monthly plans via Stripe are off by default (`STRIPE_ENABLED=false`).
 
 ## Pricing (live since Oct 20, 2026)
 
