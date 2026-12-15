@@ -1,8 +1,8 @@
 """Free-tier tests: the monthly anonymous credit bucket (aligned across
 all three connectors — Scott's call, 2026-10-21).
 
-- Monthly free bucket ``FREE_MONTHLY_CREDITS`` (default 50 credits =
-  $0.50 of calls at list price), keyed by client IP (first X-Forwarded-For
+- Monthly free bucket ``FREE_MONTHLY_CREDITS`` (default 10 credits =
+  $0.10 of calls at list price), keyed by client IP (first X-Forwarded-For
   entry behind the proxy). No key, no payment required.
 - Same credit math as subscribers: ``credits_for_price_usdc`` from the
   single x402 price map (search_web $0.01 -> 1.0 credit).
@@ -97,16 +97,16 @@ def test_free_bucket_serves_and_deducts(free_client):
     assert usage["free_limit"] == 2.5
 
 
-def test_default_free_limit_is_50_credits(monkeypatch):
+def test_default_free_limit_is_10_credits(monkeypatch):
     monkeypatch.delenv("FREE_MONTHLY_CREDITS", raising=False)
-    assert billing_mod._free_monthly_credit_limit() == 50.0
+    assert billing_mod._free_monthly_credit_limit() == 10.0
 
 
 def test_bad_free_limit_env_falls_back_to_default(monkeypatch):
     monkeypatch.setenv("FREE_MONTHLY_CREDITS", "banana")
-    assert billing_mod._free_monthly_credit_limit() == 50.0
+    assert billing_mod._free_monthly_credit_limit() == 10.0
     monkeypatch.setenv("FREE_MONTHLY_CREDITS", "-5")
-    assert billing_mod._free_monthly_credit_limit() == 50.0
+    assert billing_mod._free_monthly_credit_limit() == 10.0
     monkeypatch.setenv("FREE_MONTHLY_CREDITS", "0")
     assert billing_mod._free_monthly_credit_limit() == 0.0
 
@@ -282,3 +282,57 @@ def test_paid_mcp_alias_serves_valid_payment(free_client, monkeypatch):
     r = _alias_call(free_client, **_x402_header(value_atomic=10000))
     assert r.status_code == 200, r.text
     assert billing_mod.get_free_tier_usage(IP_A)["credits_used"] == 0.0
+
+
+# ------------------------------------------------- global budget (2026-12-15)
+
+
+def test_default_global_budget_is_3000_credits(monkeypatch):
+    monkeypatch.delenv("FREE_GLOBAL_MONTHLY_CREDITS", raising=False)
+    assert billing_mod._free_global_monthly_credit_limit() == 3000.0
+    monkeypatch.setenv("FREE_GLOBAL_MONTHLY_CREDITS", "banana")
+    assert billing_mod._free_global_monthly_credit_limit() == 3000.0
+    monkeypatch.setenv("FREE_GLOBAL_MONTHLY_CREDITS", "0")
+    assert billing_mod._free_global_monthly_credit_limit() == 0.0
+
+
+def test_global_budget_exhaustion_402s_all_ips(stubbed_backends, monkeypatch):  # noqa: F811
+    """Global budget spent -> fresh IP still 402s, scope=global, and the
+    denied call deducts from neither bucket."""
+    _enable_x402(monkeypatch)
+    monkeypatch.delenv("FREE_TIER_ENABLED", raising=False)
+    monkeypatch.setenv("FREE_MONTHLY_CREDITS", "10")
+    monkeypatch.setenv("FREE_GLOBAL_MONTHLY_CREDITS", "2")
+    with TestClient(create_app()) as client:
+        assert _search(client, ip=IP_A).status_code == 200
+        assert _search(client, ip=IP_B).status_code == 200
+        r = _search(client, ip="10.0.0.3")  # fresh IP, budget spent
+        assert r.status_code == 402
+        body = r.json()
+        assert body["error"] == "free_tier_exhausted"
+        assert body["scope"] == "global"
+        assert body["global_credits_used"] == 2.0
+        assert body["global_free_limit"] == 2.0
+        assert body["paymentRequirements"]["maxAmountRequired"] == "10000"
+    usage = billing_mod.get_free_tier_usage("10.0.0.3")
+    assert usage["credits_used"] == 0.0  # denied call deducted nothing
+    assert usage["global_credits_used"] == 2.0
+
+
+def test_per_ip_exhaustion_scope_is_ip(free_client):
+    _search(free_client)
+    _search(free_client)
+    r = _search(free_client)
+    assert r.status_code == 402
+    assert r.json()["scope"] == "ip"
+
+
+def test_paid_path_unaffected_by_global_exhaustion(stubbed_backends, monkeypatch):  # noqa: F811
+    """Paid x402 call serves even with the global free budget at zero."""
+    _enable_x402(monkeypatch)
+    monkeypatch.setenv("FREE_GLOBAL_MONTHLY_CREDITS", "0")
+    _fake_facilitator(monkeypatch, valid=True)
+    with TestClient(create_app()) as client:
+        assert _search(client).status_code == 402  # free path closed
+        r = _mcp_call(client, **_x402_header(value_atomic=10000))
+        assert r.status_code == 200, r.text
