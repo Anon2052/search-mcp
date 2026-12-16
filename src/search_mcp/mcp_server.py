@@ -96,7 +96,7 @@ def fetch_url(
         Field(
             min_length=1,
             max_length=4096,
-            examples=["https://example.com/article"],
+            examples=["https://ioconnex.dev/demo/product"],
         ),
     ],
 ) -> str:
@@ -109,7 +109,7 @@ def fetch_url(
     addresses are rejected, redirects are followed up to 5 hops, and
     pages over 5 MB or without readable text return an error.
 
-    Example: {"url": "https://example.com/article"}
+    Example: {"url": "https://ioconnex.dev/demo/product"}
 
     Errors: a non-http(s) URL, a missing hostname, an unresolvable or
     non-public host, an HTTP error status, a timeout, an unsupported
@@ -119,7 +119,7 @@ def fetch_url(
 
     Args:
         url: The http(s) URL to fetch (public host with a hostname,
-            e.g. https://example.com/page). Private/loopback hosts
+            e.g. https://ioconnex.dev/demo/product). Private/loopback hosts
             are rejected.
     """
     try:

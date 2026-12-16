@@ -51,7 +51,7 @@ TOOL_USAGE: dict[str, str] = {
     ),
     "fetch_url": (
         'fetch_url takes {"url": "<public http(s) URL>"}. '
-        'Example: {"url": "https://example.com/article"}. '
+        'Example: {"url": "https://ioconnex.dev/demo/product"}. '
         "Private, loopback, and other non-public hosts are rejected."
     ),
 }
@@ -77,7 +77,7 @@ TOOL_PARAM_GUIDANCE: dict[str, dict[str, tuple[str, str]]] = {
     "fetch_url": {
         "url": (
             "must be a public http(s) URL string of 1-4096 characters",
-            '"https://example.com/article"',
+            '"https://ioconnex.dev/demo/product"',
         ),
     },
 }
@@ -200,7 +200,7 @@ SUPPORTED_METHODS: tuple[str, ...] = (
 # A valid arguments object per tool, used as the structured example.
 TOOL_EXAMPLE_ARGUMENTS: dict[str, dict] = {
     "search_web": {"query": "bitcoin price today", "count": 5},
-    "fetch_url": {"url": "https://example.com/article"},
+    "fetch_url": {"url": "https://ioconnex.dev/demo/product"},
 }
 
 _EXAMPLE_TOOLS_LIST_REQUEST: dict = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
