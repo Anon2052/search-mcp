@@ -2728,6 +2728,17 @@ DISCOVERY_NOTE_DISABLED = (
 DISCOVERY_NOTE_ENABLED = "x402 payments are LIVE: per-call USDC micropayments are accepted."
 
 
+def public_base_url() -> str:
+    """Canonical public base URL for absolute discovery links.
+
+    Env-overridable (``X402_PUBLIC_BASE_URL``) for staging/custom hosts;
+    read at call time so tests and deploys can override without reload.
+    Trailing slash stripped so ``f"{public_base_url()}/mcp"`` never
+    doubles it.
+    """
+    return os.environ.get("X402_PUBLIC_BASE_URL", "https://search.ioconnex.dev").rstrip("/")
+
+
 def discovery_manifest() -> dict:
     """Build the public x402 discovery manifest.
 
@@ -2796,6 +2807,9 @@ def discovery_manifest() -> dict:
         "resources": [
             {
                 "type": "http",
+                # Absolute URL beside path: P10/DNS-discovery clients read
+                # resources[].url and find 0 routes in a path-only manifest.
+                "url": f"{public_base_url()}/mcp",
                 "path": "/mcp",
                 "method": "POST",
                 "tool": tool,
