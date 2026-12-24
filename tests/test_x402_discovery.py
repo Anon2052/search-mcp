@@ -66,7 +66,7 @@ def test_discovery_does_not_claim_live_payments(client):
 def test_discovery_asset_and_network_from_module(client):
     manifest = client.get("/.well-known/x402.json").json()
     assert manifest["scheme"] == x402_mod.SCHEME
-    assert manifest["version"] == x402_mod.X402_VERSION
+    assert manifest["version"] == x402_mod.X402_V2_VERSION
     assert manifest["network"] == x402_mod.NETWORK
     assert manifest["asset"] == "USDC"
     assert manifest["asset_contract"] == x402_mod.USDC_BASE_ADDRESS
