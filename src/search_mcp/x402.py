@@ -2783,7 +2783,7 @@ def discovery_manifest() -> dict:
         "x402_status": (DISCOVERY_STATUS_ENABLED if enabled else DISCOVERY_STATUS_DISABLED),
         "note": DISCOVERY_NOTE_ENABLED if enabled else DISCOVERY_NOTE_DISABLED,
         "protocol": "x402",
-        "version": X402_VERSION,
+        "version": X402_V2_VERSION,
         # Challenges are emitted as true x402 v2 (PAYMENT-REQUIRED header);
         # v1 payments via X-Payment remain accepted.
         "x402_versions": list(SUPPORTED_X402_VERSIONS),
